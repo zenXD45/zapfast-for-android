@@ -61,10 +61,24 @@ mod activity {
         let _ = APP.set((vm as usize, activity as usize));
     }
 
+    /// Drops a Java exception a failed JNI call left pending. The next call
+    /// on the thread would abort the process otherwise.
+    fn clear_pending(env: &mut jni::JNIEnv) {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+        }
+    }
+
     /// Tells Java that an in-app flow is in front, so pausing for it does not
     /// start the background service. Attaches on its own: the pickers run on
     /// worker threads.
     fn set_busy(vm: usize, busy: bool) {
+        use jni::objects::JObject;
+
+        let Some((_, activity)) = APP.get().copied() else {
+            return;
+        };
         let Ok(vm) = (unsafe { jni::JavaVM::from_raw((vm as *mut jni::sys::JavaVM).cast()) })
         else {
             return;
@@ -72,12 +86,20 @@ mod activity {
         let Ok(mut env) = vm.attach_current_thread() else {
             return;
         };
-        let _ = env.call_static_method(
-            "rocks/zapfast/MainActivity",
+        // The activity's own class, not FindClass by name: a thread that is
+        // not a Java thread cannot see the app's classes, and the failed
+        // lookup would abort the process.
+        // SAFETY: the pointer came from the live activity given to the entry.
+        let activity = unsafe { JObject::from_raw(activity as jni::sys::jobject) };
+        if let Err(error) = env.call_method(
+            &activity,
             "setBusy",
             "(Z)V",
             &[jni::objects::JValue::Bool(busy.into())],
-        );
+        ) {
+            clear_pending(&mut env);
+            log::debug!("could not tell the activity an in-app flow is in front: {error}");
+        }
     }
 
     /// Opens Android's document picker and waits for what was picked.
@@ -175,8 +197,10 @@ mod activity {
                 .map_err(|error| error.to_string())?;
             // SAFETY: the pointer came from the live activity given to the entry.
             let activity = unsafe { JObject::from_raw(activity as jni::sys::jobject) };
-            env.call_method(&activity, "stopLinkService", "()V", &[])
-                .map_err(|error| error.to_string())?;
+            if let Err(error) = env.call_method(&activity, "stopLinkService", "()V", &[]) {
+                clear_pending(&mut env);
+                return Err(error.to_string());
+            }
             Ok(())
         })();
         if let Err(error) = result {

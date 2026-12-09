@@ -77,7 +77,7 @@ public class MainActivity extends NativeActivity {
     static native void destroyed();
 
     /** The Rust side calls this around its own pickers and the camera. */
-    public static void setBusy(boolean value) {
+    public void setBusy(boolean value) {
         busy = value;
     }
 
