@@ -58,12 +58,12 @@ git fetch --quiet origin main
     exit 1
 }
 [ -f "$notes" ] || { echo "missing $notes" >&2; exit 1; }
-grep -q '@@SIZE@@' "$notes" || { echo "$notes has no @@SIZE@@ placeholder" >&2; exit 1; }
-grep -q '@@SHA256@@' "$notes" || { echo "$notes has no @@SHA256@@ placeholder" >&2; exit 1; }
 if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
     echo "tag $tag already exists" >&2
     exit 1
 fi
+grep -q '@@SIZE@@' "$notes" || { echo "$notes has no @@SIZE@@ placeholder" >&2; exit 1; }
+grep -q '@@SHA256@@' "$notes" || { echo "$notes has no @@SHA256@@ placeholder" >&2; exit 1; }
 
 if $dry_run; then
     echo "would build and sign $apk"
