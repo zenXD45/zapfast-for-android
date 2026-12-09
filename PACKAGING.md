@@ -274,3 +274,16 @@ validation installs the package and records anything else it needs. Later
 releases can reuse the same command or `wingetcreate update crmne.ZapFast`;
 change the templates here when the description or installers change, so the
 next submission keeps them.
+
+## Android
+
+The APK builds and signs with `android/build.sh`, which uses
+`~/.android/zapfast-release.keystore` and its password file, or
+`CARGO_APK_RELEASE_KEYSTORE` and `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`.
+
+To cut a release, bump the version in `Cargo.toml` and `android/Cargo.toml`,
+write `packaging/release-notes/v<VERSION>.md` with `@@SIZE@@` and
+`@@SHA256@@` placeholders where the download line needs them, commit and push
+`main`, then run `./android/release.sh`. It builds, signs, verifies the
+signature, fills in the placeholders and publishes the `android-v<VERSION>`
+release with the APK attached. `--dry-run` stops after the checks.
