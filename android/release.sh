@@ -58,8 +58,8 @@ git fetch --quiet origin main
     exit 1
 }
 [ -f "$notes" ] || { echo "missing $notes" >&2; exit 1; }
-if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
-    echo "tag $tag already exists" >&2
+if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+    echo "tag $tag already exists on origin" >&2
     exit 1
 fi
 grep -q '@@SIZE@@' "$notes" || { echo "$notes has no @@SIZE@@ placeholder" >&2; exit 1; }
