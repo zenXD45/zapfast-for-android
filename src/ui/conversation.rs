@@ -426,13 +426,22 @@ fn glass(palette: &Palette, rect: Rect, radius: f32) -> egui::Shape {
     );
     if palette.glass {
         let tint = if palette.dark {
-            palette.panel.gamma_multiply(0.42)
+            palette.panel.gamma_multiply(0.24)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 118)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 92)
         };
+        let top_sheen = Stroke::new(
+            1.2,
+            if palette.dark {
+                Color32::from_white_alpha(72)
+            } else {
+                Color32::from_white_alpha(200)
+            },
+        );
         return egui::Shape::Vec(vec![
             super::glass::liquid_shape(rect, radius, tint, palette.dark),
-            egui::Shape::rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside),
+            egui::Shape::rect_filled(rect, corners, tint.gamma_multiply(0.35)),
+            egui::Shape::rect_stroke(rect, corners, top_sheen, egui::StrokeKind::Inside),
         ]);
     }
     egui::Shape::Vec(vec![
@@ -2481,16 +2490,16 @@ fn composer_pill(palette: &Palette) -> Frame {
     let (fill, edge) = if palette.glass {
         (
             if palette.dark {
-                palette.panel.gamma_multiply(0.84)
+                palette.panel.gamma_multiply(0.56)
             } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 224)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 155)
             },
             Stroke::new(
-                1.0,
+                1.2,
                 if palette.dark {
-                    Color32::from_white_alpha(40)
+                    Color32::from_white_alpha(78)
                 } else {
-                    Color32::from_white_alpha(180)
+                    Color32::from_white_alpha(220)
                 },
             ),
         )
@@ -4153,13 +4162,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         let before = ui.cursor().top();
                         if previous.is_none() {
                             first_row_top = Some((message.id.clone(), before));
-                            for ghost in app
-                                .deleting_messages
-                                .iter()
-                                .filter(|g| g.chat == chat.id && g.after_id.is_none())
-                            {
-                                paint_deleting_ghost(ui, &palette, viewport, ghost);
-                            }
                         }
                         if keep_place.as_deref() == Some(message.id.as_str()) {
                             keep_top = Some(before);
@@ -4468,27 +4470,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         crate::motion::request_frame(ui.ctx());
                                     }
                                 }
-                                if let Some((_, _, started)) = app
-                                    .revoking_messages
-                                    .iter()
-                                    .find(|(c, m, _)| c == &chat.id && m == &message.id)
-                                {
-                                    let p =
-                                        (started.elapsed().as_secs_f32() / 0.35).clamp(0.0, 1.0);
-                                    if p < 1.0 {
-                                        let band = Rect::from_x_y_ranges(
-                                            viewport.left() + 8.0..=viewport.right() - 8.0,
-                                            before..=ui.min_rect().bottom(),
-                                        );
-                                        let alpha = (1.0 - p) * 0.26;
-                                        ui.painter().rect_filled(
-                                            band,
-                                            CornerRadius::same(10),
-                                            palette.secondary.gamma_multiply(alpha),
-                                        );
-                                        crate::motion::request_frame(ui.ctx());
-                                    }
-                                }
                                 if let (Some(selected), Some(response), Some((slot, top))) =
                                     (&selection, &response, band)
                                 {
@@ -4735,20 +4716,20 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 if let Some(response) = response
                                     && row_is_anchor
                                 {
-                                    // Telegram-style smooth long-distance jump animation:
-                                    // cap huge jumps to ~1.8 viewports before gliding into place.
+                                    // Smooth Telegram-style glide only for explicit jumps
+                                    // (quotes/search/pins), never on opening a chat.
                                     let dist = response.rect.center().y - viewport.center().y;
-                                    if dist.abs() > 24.0 && !cfg!(test) {
+                                    if jump.is_some() && dist.abs() > 32.0 && !cfg!(test) {
                                         let target_offset = (offset + dist).max(0.0);
-                                        let max_travel = viewport.height() * 1.8;
+                                        let max_travel = viewport.height() * 1.6;
                                         let start_offset = if dist.abs() > max_travel {
                                             target_offset - dist.signum() * max_travel
                                         } else {
                                             offset
                                         };
-                                        let duration = (0.26
-                                            + (dist.abs() / viewport.height().max(1.0)) * 0.08)
-                                            .clamp(0.26, 0.42)
+                                        let duration = (0.24
+                                            + (dist.abs() / viewport.height().max(1.0)) * 0.06)
+                                            .clamp(0.24, 0.38)
                                             as f64;
                                         ui.ctx().data_mut(|data| {
                                             data.insert_temp(
@@ -4767,13 +4748,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         response.scroll_to_me(Some(Align::Center));
                                     }
                                     anchored = true;
-                                }
-                                // Paint any dissolving deleted message anchored right after this row.
-                                for ghost in app.deleting_messages.iter().filter(|g| {
-                                    g.chat == chat.id
-                                        && g.after_id.as_deref() == Some(message.id.as_str())
-                                }) {
-                                    paint_deleting_ghost(ui, &palette, viewport, ghost);
                                 }
                                 ui.unique_id()
                             },
@@ -5074,12 +5048,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 }
             }
         });
-    app.deleting_messages.retain(|g| !g.done());
-    app.revoking_messages
-        .retain(|(_, _, started)| started.elapsed().as_secs_f32() < 0.35);
-    if !app.deleting_messages.is_empty() {
-        crate::motion::request_frame(ui.ctx());
-    }
     app.scroll_route
         .place(crate::app::ScrollPane::Messages, output.inner_rect);
     ui.ctx().data_mut(|data| match text_selection {
@@ -13521,61 +13489,6 @@ struct JumpScroll {
 
 fn jump_scroll_id() -> egui::Id {
     egui::Id::unique("jump-scroll-glide")
-}
-
-/// Telegram-style dissolving ghost bubble + particles for a locally deleted message.
-fn paint_deleting_ghost(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    viewport: Rect,
-    ghost: &crate::app::DeletingMessage,
-) {
-    let p = ghost.progress();
-    if p >= 1.0 {
-        return;
-    }
-    let fade = (1.0 - p).powi(2);
-    let shrink = 1.0 - 0.14 * p;
-    let remaining_h = (ghost.height * (1.0 - p * p)).max(0.0);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), remaining_h), Sense::hover());
-    let bw = (viewport.width() * 0.58).clamp(110.0, 260.0) * shrink;
-    let bh = (ghost.height * 0.72 * shrink).max(2.0);
-    let cx = if ghost.from_me {
-        row.right() - 18.0 - bw / 2.0
-    } else {
-        row.left() + 18.0 + bw / 2.0
-    };
-    let rect = Rect::from_center_size(pos2(cx, row.center().y), vec2(bw, bh));
-    let base = if ghost.from_me {
-        palette.bubble_out
-    } else {
-        palette.bubble_in
-    };
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(12), base.gamma_multiply(fade));
-    // Deterministic dust particles drifting outward as the bubble dissolves.
-    for i in 0..16u32 {
-        let seed = i
-            .wrapping_mul(2_654_435_761)
-            .wrapping_add(ghost.id.len() as u32);
-        let fx = ((seed & 0xff) as f32) / 255.0;
-        let fy = (((seed >> 8) & 0xff) as f32) / 255.0;
-        let vx = (((seed >> 16) & 0xff) as f32 / 255.0 - 0.5) * 44.0;
-        let vy = -12.0 - fy * 34.0;
-        let origin = pos2(
-            rect.left() + fx * rect.width(),
-            rect.top() + fy * rect.height(),
-        );
-        let pos = origin + vec2(vx * p, vy * p);
-        let radius = (1.6 + (1.0 - p) * 2.2) * (0.6 + 0.5 * ((i % 3) as f32) * 0.5);
-        ui.painter().circle_filled(
-            pos,
-            radius,
-            base.lerp_to_gamma(palette.accent, 0.25)
-                .gamma_multiply(fade * 0.9),
-        );
-    }
-    crate::motion::request_frame(ui.ctx());
 }
 
 /// Paints the Telegram-style flying voice bubble (on send) or shrinking/trash

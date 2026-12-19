@@ -927,10 +927,6 @@ pub struct App {
     pub reveal_cursor: bool,
     /// Active Telegram-style voice send/discard animation.
     pub voice_anim: Option<VoiceAnim>,
-    /// Recently deleted messages fading/dissolving out of the open chat.
-    pub deleting_messages: Vec<DeletingMessage>,
-    /// Messages recently revoked ("Delete for everyone") pulsing briefly.
-    pub revoking_messages: Vec<(ChatId, String, Instant)>,
     /// In-memory local Whisper transcriptions keyed by `(chat, message)`.
     pub transcripts: HashMap<(ChatId, String), crate::transcribe::TranscriptState>,
     transcribe_tx: std::sync::mpsc::Sender<crate::transcribe::Update>,
@@ -1116,29 +1112,6 @@ pub struct VoiceAnim {
 
 impl VoiceAnim {
     pub const DURATION: f32 = 0.36;
-
-    pub fn progress(&self) -> f32 {
-        (self.started.elapsed().as_secs_f32() / Self::DURATION).clamp(0.0, 1.0)
-    }
-
-    pub fn done(&self) -> bool {
-        self.started.elapsed().as_secs_f32() >= Self::DURATION
-    }
-}
-
-/// A message recently deleted locally that dissolves out with particles.
-#[derive(Clone, Debug)]
-pub struct DeletingMessage {
-    pub chat: ChatId,
-    pub id: String,
-    pub after_id: Option<String>,
-    pub from_me: bool,
-    pub height: f32,
-    pub started: Instant,
-}
-
-impl DeletingMessage {
-    pub const DURATION: f32 = 0.38;
 
     pub fn progress(&self) -> f32 {
         (self.started.elapsed().as_secs_f32() / Self::DURATION).clamp(0.0, 1.0)
@@ -1939,8 +1912,6 @@ impl App {
             cursor_followed: None,
             reveal_cursor: false,
             voice_anim: None,
-            deleting_messages: Vec::new(),
-            revoking_messages: Vec::new(),
             transcripts: HashMap::new(),
             transcribe_tx,
             transcribe_rx,
@@ -5193,38 +5164,8 @@ impl App {
                     }
                     self.message_cursor.insert(chat.clone(), neighbour);
                 }
-                let deleting_snapshot = if live && self.open_chat.as_deref() == Some(chat.as_str())
-                {
-                    self.conversations.get(&chat).and_then(|conversation| {
-                        let at = conversation
-                            .messages
-                            .iter()
-                            .position(|message| message.id == id)?;
-                        let msg = &conversation.messages[at];
-                        let after_id = at
-                            .checked_sub(1)
-                            .and_then(|idx| conversation.messages.get(idx))
-                            .map(|prev| prev.id.clone());
-                        Some(DeletingMessage {
-                            chat: chat.clone(),
-                            id: id.clone(),
-                            after_id,
-                            from_me: msg.from_me,
-                            height: 52.0,
-                            started: Instant::now(),
-                        })
-                    })
-                } else {
-                    None
-                };
                 if let Some(conversation) = self.conversations.get_mut(&chat) {
                     conversation.messages.retain(|message| message.id != id);
-                }
-                if let Some(snapshot) = deleting_snapshot {
-                    if self.deleting_messages.len() >= 12 {
-                        self.deleting_messages.remove(0);
-                    }
-                    self.deleting_messages.push(snapshot);
                 }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
                     self.editing = None;
@@ -9600,11 +9541,6 @@ impl App {
                 {
                     message.content = Content::Revoked;
                 }
-                if self.revoking_messages.len() >= 12 {
-                    self.revoking_messages.remove(0);
-                }
-                self.revoking_messages
-                    .push((chat.clone(), id.clone(), Instant::now()));
                 self.prune_selection();
                 self.forget_star(&chat, &id);
                 self.backend.send(Command::Revoke { chat, id });
@@ -11981,9 +11917,14 @@ impl App {
         self.actions.extend(crate::macos::drain(self.window_hidden));
         self.handle_control_commands();
         self.poll_custom_themes();
+        let mut transcribed = false;
         while let Ok(update) = self.transcribe_rx.try_recv() {
             self.transcripts
                 .insert((update.chat, update.message), update.state);
+            transcribed = true;
+        }
+        if transcribed {
+            ctx.request_repaint();
         }
         let wallpaper = self.account().settings.wallpaper_image.clone();
         self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);

@@ -154,8 +154,32 @@ fn download_model(
     let target = dir.join(DEFAULT_MODEL_FILE);
     let partial = dir.join(format!("{DEFAULT_MODEL_FILE}.part"));
     crate::proxy::https_ready();
-    let client = reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
+        .user_agent("ZapFast")
+        .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::limited(10));
+    // Android ships no platform root verifier for reqwest's rustls backend;
+    // load the bundled Mozilla roots just like link_preview.rs does.
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        builder = builder.use_preconfigured_tls(tls);
+    }
+    if let Some(proxy) = crate::proxy::from_settings()
+        && let Ok(reqwest_proxy) = reqwest::Proxy::all(proxy.url())
+    {
+        builder = builder.proxy(reqwest_proxy);
+    }
+    let client = builder
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
     let mut response = client
@@ -166,11 +190,18 @@ fn download_model(
         return Err(format!("Download returned HTTP {}", response.status()));
     }
     let total = response.content_length().unwrap_or(32_000_000).max(1);
+    let _ = tx.send(Update {
+        chat: chat.clone(),
+        message: message.to_owned(),
+        state: TranscriptState::DownloadingModel { progress: 0.01 },
+    });
+    wake();
     let mut file =
         std::fs::File::create(&partial).map_err(|e| format!("Could not create model file: {e}"))?;
     let mut buf = [0u8; 64 * 1024];
     let mut written: u64 = 0;
     let mut last_bucket = 0u32;
+    let mut last_tick = std::time::Instant::now();
     loop {
         use std::io::Read;
         let read = response
@@ -182,10 +213,11 @@ fn download_model(
         file.write_all(&buf[..read])
             .map_err(|e| format!("Write error: {e}"))?;
         written += read as u64;
-        let progress = (written as f32 / total as f32).clamp(0.0, 1.0);
+        let progress = (written as f32 / total as f32).clamp(0.01, 1.0);
         let bucket = (progress * 50.0) as u32;
-        if bucket != last_bucket {
+        if bucket != last_bucket || last_tick.elapsed().as_millis() >= 250 {
             last_bucket = bucket;
+            last_tick = std::time::Instant::now();
             let _ = tx.send(Update {
                 chat: chat.clone(),
                 message: message.to_owned(),

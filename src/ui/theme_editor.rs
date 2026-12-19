@@ -326,8 +326,22 @@ const SWATCHES: &[Color32] = &[
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let locale = app.locale;
     let ui_palette = app.palette;
-    let side = if cfg!(target_os = "android") { 14 } else { 32 };
-    let card_side = if cfg!(target_os = "android") { 14 } else { 20 };
+    let page = ui.max_rect();
+    let side_margin = if cfg!(target_os = "android") {
+        14.0
+    } else {
+        32.0
+    };
+    let card_side: i8 = if cfg!(target_os = "android") { 14 } else { 20 };
+    let column_width = (page.width() - 2.0 * side_margin).clamp(0.0, 640.0);
+    let room = super::caption_room(
+        ui.ctx(),
+        Rect::from_min_size(
+            pos2(page.center().x - column_width / 2.0, page.top() + 24.0),
+            vec2(column_width, 32.0),
+        ),
+        200.0,
+    );
 
     let mut state = ui
         .ctx()
@@ -338,13 +352,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .id_salt("theme-editor-scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            Frame::new()
-                .inner_margin(Margin::symmetric(side, 24))
-                .show(ui, |ui| {
-                    ui.set_max_width(760.0);
-                    let room = super::caption_room(ui.ctx(), ui.max_rect(), 200.0);
+            // Match settings.rs: explicitly constrain the column inside the
+            // ScrollArea so wrapped rows, previews, and right-aligned switches
+            // never expand past the phone's viewport width.
+            let full = ui.available_width();
+            let width = (full - 2.0 * side_margin).clamp(0.0, 640.0);
+            let column = Rect::from_min_size(
+                ui.cursor().min + vec2((full - width) / 2.0, 24.0),
+                vec2(width, ui.available_height()),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(column)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| {
+                    ui.set_width(width);
                     ui.add_space(room.top);
                     ui.horizontal(|ui| {
+                        ui.add_space(room.left);
                         if theme::icon_button(
                             ui,
                             Icon::ChevronLeft,
@@ -355,7 +380,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         )
                         .clicked()
                         {
-                            ui.ctx().data_mut(|data| data.remove::<EditorState>(state_id()));
+                            ui.ctx()
+                                .data_mut(|data| data.remove::<EditorState>(state_id()));
                             app.actions.push(Action::Open(Page::Settings));
                         }
                         theme::text(
@@ -378,12 +404,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.add_space(16.0);
 
                     // 1. Live preview
-                    preview_card(ui, &state.draft);
+                    preview_card(ui, &state.draft, width);
                     ui.add_space(16.0);
 
                     // 2. Curated presets
                     section_label(ui, &ui_palette, "Presets");
-                    card(ui, &ui_palette, card_side, |ui| {
+                    card(ui, &ui_palette, card_side, width, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                             for (label, preset) in curated_presets() {
@@ -428,7 +454,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
                     // 3. Appearance & Style
                     section_label(ui, &ui_palette, "Style");
-                    card(ui, &ui_palette, card_side, |ui| {
+                    card(ui, &ui_palette, card_side, width, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                             let dark_btn =
@@ -503,7 +529,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
                     // 4. Full colour customizer
                     section_label(ui, &ui_palette, "Colours");
-                    card(ui, &ui_palette, card_side, |ui| {
+                    card(ui, &ui_palette, card_side, width, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                             for &slot in ColorSlot::ALL {
@@ -618,7 +644,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
                     // 5. Name, Save, Share & Import
                     section_label(ui, &ui_palette, "Save & share");
-                    card(ui, &ui_palette, card_side, |ui| {
+                    card(ui, &ui_palette, card_side, width, |ui| {
                         ui.horizontal(|ui| {
                             theme::text(ui, "Name", theme::medium(13.5), ui_palette.secondary);
                             ui.add(
@@ -672,7 +698,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         });
                     });
                     ui.add_space(32.0);
-                });
+                },
+            );
+            ui.add_space(24.0);
         });
 
     ui.ctx()
@@ -684,14 +712,22 @@ fn section_label(ui: &mut egui::Ui, palette: &Palette, text: &str) {
     ui.add_space(6.0);
 }
 
-fn card(ui: &mut egui::Ui, palette: &Palette, side: i8, add: impl FnOnce(&mut egui::Ui)) {
+fn card(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    side: i8,
+    width: f32,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let inner = (width - 2.0 * f32::from(side) - 2.0).max(80.0);
     Frame::new()
         .fill(palette.panel)
         .stroke(Stroke::new(1.0, palette.outline))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::symmetric(side, 14))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(inner);
+            ui.set_max_width(inner);
             add(ui);
         });
 }
@@ -718,18 +754,19 @@ fn slider_row(
 }
 
 /// Live Telegram-style chat preview showing the draft palette in action.
-fn preview_card(ui: &mut egui::Ui, p: &Palette) {
+fn preview_card(ui: &mut egui::Ui, p: &Palette, width: f32) {
+    let inner = (width - 26.0).max(80.0);
     let radius = p
         .effective_bubble_radius()
         .unwrap_or(if p.rounded_bubbles { 15 } else { 8 });
     let corners = CornerRadius::same(radius);
     let outline = if p.glass {
         Stroke::new(
-            1.0,
+            1.2,
             if p.dark {
-                Color32::from_white_alpha(44)
+                Color32::from_white_alpha(72)
             } else {
-                Color32::from_white_alpha(180)
+                Color32::from_white_alpha(220)
             },
         )
     } else {
@@ -741,7 +778,8 @@ fn preview_card(ui: &mut egui::Ui, p: &Palette) {
         .corner_radius(CornerRadius::same(18))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(inner);
+            ui.set_max_width(inner);
             // Mini header bar
             let hdr_fill = if p.glass {
                 p.vibrant_pill(p.panel)
@@ -785,7 +823,8 @@ fn preview_card(ui: &mut egui::Ui, p: &Palette) {
                 .corner_radius(corners)
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    theme::text(
+                    ui.set_max_width((inner - 44.0).max(80.0));
+                    theme::paragraph(
                         ui,
                         "Looks so clean with liquid glass ✨",
                         theme::regular(13.5),
@@ -795,38 +834,43 @@ fn preview_card(ui: &mut egui::Ui, p: &Palette) {
                 });
             ui.add_space(6.0);
             // Outgoing bubble with live gradient preview
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let out_palette = p.on_bubble(true);
-                let out_color = p
-                    .bubble_out_end
-                    .map(|end| p.bubble_out.lerp_to_gamma(end, 0.5))
-                    .unwrap_or(p.bubble_out);
-                let resp = Frame::new()
-                    .fill(out_color)
-                    .corner_radius(corners)
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            theme::text(ui, "12:41", theme::regular(10.5), out_palette.dim);
-                            theme::icon(ui, Icon::CheckCheck, 13.0, out_palette.read);
-                            theme::text(
-                                ui,
-                                "Custom gradient + glass!",
-                                theme::regular(13.5),
-                                out_palette.text,
-                            );
-                        });
-                    })
-                    .response;
-                if let Some(end) = p.bubble_out_end {
-                    // Subtle diagonal accent stripe representing the top->bottom gradient
-                    let r = Rect::from_min_max(
-                        pos2(resp.rect.left() + 8.0, resp.rect.bottom() - 3.0),
-                        pos2(resp.rect.right() - 8.0, resp.rect.bottom() - 1.0),
-                    );
-                    ui.painter().rect_filled(r, 1.0, end);
-                }
-            });
+            ui.allocate_ui_with_layout(
+                vec2(inner, 0.0),
+                egui::Layout::right_to_left(egui::Align::Min),
+                |ui| {
+                    let out_palette = p.on_bubble(true);
+                    let out_color = p
+                        .bubble_out_end
+                        .map(|end| p.bubble_out.lerp_to_gamma(end, 0.5))
+                        .unwrap_or(p.bubble_out);
+                    let resp = Frame::new()
+                        .fill(out_color)
+                        .corner_radius(corners)
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_max_width((inner - 44.0).max(80.0));
+                            ui.horizontal_wrapped(|ui| {
+                                theme::text(
+                                    ui,
+                                    "Custom gradient + glass!",
+                                    theme::regular(13.5),
+                                    out_palette.text,
+                                );
+                                theme::icon(ui, Icon::CheckCheck, 13.0, out_palette.read);
+                                theme::text(ui, "12:41", theme::regular(10.5), out_palette.dim);
+                            });
+                        })
+                        .response;
+                    if let Some(end) = p.bubble_out_end {
+                        // Subtle bottom accent stripe representing the top->bottom gradient
+                        let r = Rect::from_min_max(
+                            pos2(resp.rect.left() + 8.0, resp.rect.bottom() - 3.0),
+                            pos2(resp.rect.right() - 8.0, resp.rect.bottom() - 1.0),
+                        );
+                        ui.painter().rect_filled(r, 1.0, end);
+                    }
+                },
+            );
             ui.add_space(10.0);
             // Composer pill preview
             let comp_fill = if p.glass {

@@ -84,11 +84,14 @@ public class MainActivity extends NativeActivity {
      */
     private ShortcutProxyView shortcutProxy;
 
+    /** Whether egui currently has a text editor focused and requested the keyboard. */
+    private volatile boolean imeActive;
+
     private final class ShortcutProxyView extends View {
         ShortcutProxyView() {
             super(MainActivity.this);
-            setFocusable(true);
-            setFocusableInTouchMode(true);
+            setFocusable(false);
+            setFocusableInTouchMode(false);
             setClickable(false);
             setLongClickable(false);
             setAlpha(0f);
@@ -96,7 +99,7 @@ public class MainActivity extends NativeActivity {
 
         @Override
         public boolean onCheckIsTextEditor() {
-            return true;
+            return imeActive;
         }
 
         @Override
@@ -109,37 +112,7 @@ public class MainActivity extends NativeActivity {
                     if (handleCtrlShortcut(event)) {
                         return true;
                     }
-                    int code = event.getKeyCode();
-                    int action = event.getAction();
-                    if (code == KeyEvent.KEYCODE_DEL || code == KeyEvent.KEYCODE_FORWARD_DEL) {
-                        if (action == KeyEvent.ACTION_DOWN) {
-                            onCtrlShortcut(code == KeyEvent.KEYCODE_DEL ? '\b' : 127);
-                        }
-                        return true;
-                    }
                     return super.sendKeyEvent(event);
-                }
-
-                @Override
-                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-                    if (beforeLength == 1 && afterLength == 0) {
-                        onCtrlShortcut('\b');
-                        return true;
-                    }
-                    if (beforeLength == 0 && afterLength == 1) {
-                        onCtrlShortcut(127);
-                        return true;
-                    }
-                    if (beforeLength > 0 || afterLength > 0) {
-                        for (int i = 0; i < Math.min(beforeLength, 64); i++) {
-                            onCtrlShortcut('\b');
-                        }
-                        for (int i = 0; i < Math.min(afterLength, 64); i++) {
-                            onCtrlShortcut(127);
-                        }
-                        return true;
-                    }
-                    return super.deleteSurroundingText(beforeLength, afterLength);
                 }
 
                 @Override
@@ -180,11 +153,18 @@ public class MainActivity extends NativeActivity {
                 return;
             }
             if (open) {
+                imeActive = true;
+                shortcutProxy.setFocusable(true);
+                shortcutProxy.setFocusableInTouchMode(true);
                 shortcutProxy.requestFocus();
                 imm.restartInput(shortcutProxy);
                 imm.showSoftInput(shortcutProxy, InputMethodManager.SHOW_IMPLICIT);
             } else {
+                imeActive = false;
                 imm.hideSoftInputFromWindow(shortcutProxy.getWindowToken(), 0);
+                shortcutProxy.clearFocus();
+                shortcutProxy.setFocusable(false);
+                shortcutProxy.setFocusableInTouchMode(false);
             }
         });
     }
@@ -277,7 +257,6 @@ public class MainActivity extends NativeActivity {
         addContentView(
             shortcutProxy,
             new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.START));
-        shortcutProxy.requestFocus();
         createNotificationChannels();
         ArrayList<String> permissions = new ArrayList<>();
         // A voice message needs the microphone, which Android grants at
@@ -303,9 +282,6 @@ public class MainActivity extends NativeActivity {
         foreground();
         LinkService.stop(this);
         super.onResume();
-        if (shortcutProxy != null) {
-            shortcutProxy.requestFocus();
-        }
     }
 
     @Override
@@ -326,8 +302,6 @@ public class MainActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         if (!hasFocus) {
             ctrlHeld = false;
-        } else if (shortcutProxy != null) {
-            shortcutProxy.requestFocus();
         }
         super.onWindowFocusChanged(hasFocus);
     }

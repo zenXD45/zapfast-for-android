@@ -160,8 +160,6 @@ fn ctrl_shortcut_events(key: char, clipboard: impl FnOnce() -> Option<String>) -
         'v' => clipboard().map(egui::Event::Paste).into_iter().collect(),
         'z' => tap(egui::Key::Z, cmd),
         'y' => tap(egui::Key::Z, egui::Modifiers { shift: true, ..cmd }),
-        '\u{08}' => tap(egui::Key::Backspace, egui::Modifiers::NONE),
-        '\u{7f}' => tap(egui::Key::Delete, egui::Modifiers::NONE),
         _ => Vec::new(),
     }
 }
@@ -266,8 +264,13 @@ impl eframe::App for Window {
         }
         // Drive the soft keyboard explicitly against ShortcutProxyView so both
         // opening the keyboard and intercepting FUTO Ctrl shortcuts work.
+        // Also reopen if Android's Back button hid the keyboard while egui kept
+        // the text field focused and the user taps inside the window again.
         let wants_keyboard = ui.ctx().output(|out| out.ime.is_some());
-        if wants_keyboard != self.keyboard_open {
+        let ime_visible = self.insets.is_some_and(|(_, _, _, bottom)| bottom > 260);
+        let tapped_closed =
+            wants_keyboard && !ime_visible && ui.ctx().input(|i| i.pointer.any_released());
+        if wants_keyboard != self.keyboard_open || tapped_closed {
             self.keyboard_open = wants_keyboard;
             zapfast::android::set_keyboard_open(wants_keyboard);
         }
@@ -454,61 +457,7 @@ mod tests {
                 }
             ] if modifiers.ctrl && modifiers.command && modifiers.shift
         ));
-        assert!(matches!(
-            ctrl_shortcut_events('\u{08}', none).as_slice(),
-            [
-                egui::Event::Key {
-                    key: egui::Key::Backspace,
-                    pressed: true,
-                    ..
-                },
-                egui::Event::Key {
-                    key: egui::Key::Backspace,
-                    pressed: false,
-                    ..
-                }
-            ]
-        ));
-        assert!(matches!(
-            ctrl_shortcut_events('\u{7f}', none).as_slice(),
-            [
-                egui::Event::Key {
-                    key: egui::Key::Delete,
-                    pressed: true,
-                    ..
-                },
-                egui::Event::Key {
-                    key: egui::Key::Delete,
-                    pressed: false,
-                    ..
-                }
-            ]
-        ));
         assert!(ctrl_shortcut_events('q', none).is_empty());
-    }
-
-    #[test]
-    fn select_all_then_backspace_deletes_entire_draft() {
-        let ctx = egui::Context::default();
-        let id = egui::Id::unique("select-all-backspace-test");
-        let mut draft = "hello world".to_owned();
-        let mut run = |events: Vec<egui::Event>, request_focus: bool| {
-            let input = egui::RawInput {
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| {
-                let response = ui.add(egui::TextEdit::multiline(&mut draft).id(id));
-                if request_focus {
-                    response.request_focus();
-                }
-            });
-            out.textures_delta.clear();
-        };
-        run(vec![], true);
-        run(ctrl_shortcut_events('a', || None), false);
-        run(ctrl_shortcut_events('\u{08}', || None), false);
-        assert_eq!(draft, "");
     }
 
     #[test]

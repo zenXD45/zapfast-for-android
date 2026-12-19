@@ -18,10 +18,11 @@ use eframe::glow::{self, HasContext};
 /// How much smaller the blurred copy is than the region.
 const DOWNSCALE: i32 = 2;
 /// Horizontal and vertical passes over the small copy. Each widens the blur.
-const PASSES: usize = 2;
+/// Use 1 pass on Android for silky scrolling and 2 passes on desktop.
+const PASSES: usize = if cfg!(target_os = "android") { 1 } else { 2 };
 /// How much more saturated the blur is than what it covers, as glass that
 /// gathers the colours behind it.
-const SATURATION: f32 = 1.38;
+const SATURATION: f32 = 1.48;
 
 /// Styling for a rounded liquid-glass surface.
 #[derive(Clone, Copy, Debug)]
@@ -56,8 +57,8 @@ pub fn liquid_shape(rect: egui::Rect, radius: f32, tint: egui::Color32, dark: bo
             let style = LiquidStyle {
                 radius: radius * ppp,
                 tint,
-                rim: if dark { 0.24 } else { 0.42 },
-                refract: 7.0 * ppp,
+                rim: if dark { 0.42 } else { 0.58 },
+                refract: 10.0 * ppp,
                 dark,
             };
             run_glass(painter.gl(), &info, 0, Some(style));
