@@ -1166,74 +1166,194 @@ pub fn search_field(
     let pill = ui
         .interact(rect, id.with("pill"), Sense::CLICK)
         .on_hover_cursor(egui::CursorIcon::Text);
-    if pill.clicked() {
-        ui.memory_mut(|memory| memory.request_focus(id));
-    }
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(field_rect)
-            .layout(Layout::left_to_right(Align::Min)),
-    );
-    let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, _: f32| {
-        bidi::layout_field(ui, buffer.as_str(), &format)
-    };
-    let align = if bidi::base_rtl(text) {
-        Align::RIGHT
-    } else {
-        Align::LEFT
-    };
-    let output = egui::TextEdit::singleline(text)
-        .id(id)
-        .hint_text(
-            egui::RichText::new(hint)
-                .color(palette.dim)
-                .font(theme::regular(14.0)),
-        )
-        .font(theme::regular(14.0))
-        .text_color(palette.text)
-        .frame(egui::Frame::NONE)
-        .margin(egui::Margin::ZERO)
-        .desired_width(field_rect.width())
-        .align(egui::Align2([align, egui::Align::TOP]))
-        .layouter(&mut layouter)
-        .show(&mut child);
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            search_galley_id(id),
-            Rect::from_min_size(output.galley_pos, output.galley.size()),
-        );
-    });
-    let response = output.response.response;
-    theme::focus_outline(ui, response.id, rect, height / 2.0);
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_label(hint));
-    if !text.is_empty() {
-        // The button's own size: a smaller box let it overflow downwards,
-        // which put the cross below the field's middle.
-        let clear_rect = Rect::from_center_size(
-            pos2(rect.right() - 17.0, rect.center().y),
-            Vec2::splat(15.0 + theme::ICON_BUTTON_PAD),
-        );
-        let mut clear = ui.new_child(
-            UiBuilder::new()
-                .max_rect(clear_rect)
-                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-        );
-        if theme::icon_button(
-            &mut clear,
-            Icon::X,
-            15.0,
-            palette.secondary,
+    #[cfg(target_os = "android")]
+    {
+        let key = format!("search-{id:?}");
+        let tapped = pill.clicked();
+        let sync = super::android_input::sync_field(
+            ui.ctx(),
+            &key,
+            field_rect,
+            text,
+            hint,
+            false,
+            false,
             palette.text,
-            crate::i18n::gettext(locale, "Clear").as_ref(),
-        )
-        .clicked()
-        {
-            text.clear();
+            palette.dim,
+            14.0,
+            tapped,
+        );
+        if !sync.active {
+            // Paint static text or placeholder when idle (no floating EditText).
+            let shown = if text.is_empty() { hint } else { text.as_str() };
+            let color = if text.is_empty() {
+                palette.dim
+            } else {
+                palette.text
+            };
+            let galley = line(
+                ui,
+                shown,
+                theme::regular(14.0),
+                color,
+                field_rect.width(),
+                1,
+            );
+            galley.paint(ui, field_rect.left_top(), color);
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    search_galley_id(id),
+                    Rect::from_min_size(field_rect.left_top(), galley.size()),
+                );
+            });
+        }
+        let mut response = pill;
+        if sync.changed {
+            response.mark_changed();
+        }
+        if sync.submitted {
+            super::android_input::deactivate(ui.ctx(), &key);
+        }
+        if !text.is_empty() {
+            let clear_rect = Rect::from_center_size(
+                pos2(rect.right() - 17.0, rect.center().y),
+                Vec2::splat(15.0 + theme::ICON_BUTTON_PAD),
+            );
+            let mut clear = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(clear_rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            if theme::icon_button(
+                &mut clear,
+                Icon::X,
+                15.0,
+                palette.secondary,
+                palette.text,
+                crate::i18n::gettext(locale, "Clear").as_ref(),
+            )
+            .clicked()
+            {
+                text.clear();
+                response.mark_changed();
+                super::android_input::activate(ui.ctx(), &key, text);
+            }
+        }
+        return response;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if pill.clicked() {
             ui.memory_mut(|memory| memory.request_focus(id));
         }
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(field_rect)
+                .layout(Layout::left_to_right(Align::Min)),
+        );
+        let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, _: f32| {
+            bidi::layout_field(ui, buffer.as_str(), &format)
+        };
+        let align = if bidi::base_rtl(text) {
+            Align::RIGHT
+        } else {
+            Align::LEFT
+        };
+        let output = egui::TextEdit::singleline(text)
+            .id(id)
+            .hint_text(
+                egui::RichText::new(hint)
+                    .color(palette.dim)
+                    .font(theme::regular(14.0)),
+            )
+            .font(theme::regular(14.0))
+            .text_color(palette.text)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width(field_rect.width())
+            .align(egui::Align2([align, egui::Align::TOP]))
+            .layouter(&mut layouter)
+            .show(&mut child);
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                search_galley_id(id),
+                Rect::from_min_size(output.galley_pos, output.galley.size()),
+            );
+        });
+        let response = output.response.response;
+        theme::focus_outline(ui, response.id, rect, height / 2.0);
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_label(hint));
+        if !text.is_empty() {
+            // The button's own size: a smaller box let it overflow downwards,
+            // which put the cross below the field's middle.
+            let clear_rect = Rect::from_center_size(
+                pos2(rect.right() - 17.0, rect.center().y),
+                Vec2::splat(15.0 + theme::ICON_BUTTON_PAD),
+            );
+            let mut clear = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(clear_rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            if theme::icon_button(
+                &mut clear,
+                Icon::X,
+                15.0,
+                palette.secondary,
+                palette.text,
+                crate::i18n::gettext(locale, "Clear").as_ref(),
+            )
+            .clicked()
+            {
+                text.clear();
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+        }
+        response
     }
-    response
+}
+
+/// Faster touch long-press (280 ms instead of egui's ~500 ms default) with
+/// movement slop so scrolling never accidentally opens a context menu.
+pub fn fast_long_press(ui: &Ui, response: &egui::Response) -> bool {
+    const HOLD_SECONDS: f64 = 0.28;
+    const SLOP_POINTS: f32 = 10.0;
+    let fired_id = response.id.with("fast-long-press-fired");
+    if response.is_pointer_button_down_on() {
+        let now = ui.input(|i| i.time);
+        let start = ui.input(|i| i.pointer.press_start_time());
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let latest = ui.input(|i| i.pointer.latest_pos());
+        let moved = match (origin, latest) {
+            (Some(a), Some(b)) => a.distance(b) > SLOP_POINTS,
+            _ => false,
+        };
+        if moved {
+            return false;
+        }
+        if let Some(start) = start {
+            let elapsed = now - start;
+            if elapsed >= HOLD_SECONDS {
+                let already = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(fired_id))
+                    .unwrap_or(false);
+                if !already {
+                    ui.ctx().data_mut(|d| d.insert_temp(fired_id, true));
+                    return true;
+                }
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        HOLD_SECONDS - elapsed,
+                    ));
+            }
+        }
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<bool>(fired_id));
+    }
+    false
 }
 
 /// Switch control.
@@ -1281,7 +1401,18 @@ pub fn setting_row(
     let stack = ui.available_width() < 420.0;
     if stack {
         ui.vertical(|ui| {
-            rich_text(ui, label, theme::medium(14.0), palette.text);
+            let title = line(
+                ui,
+                label,
+                theme::medium(14.0),
+                palette.text,
+                ui.available_width(),
+                usize::MAX,
+            );
+            let (rect, _) = ui.allocate_exact_size(title.size(), Sense::hover());
+            if ui.is_rect_visible(rect) {
+                title.paint(ui, rect.min, palette.text);
+            }
             if !description.is_empty() {
                 let description = line(
                     ui,
@@ -1305,7 +1436,18 @@ pub fn setting_row(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - 260.0).max(120.0));
-            rich_text(ui, label, theme::medium(14.0), palette.text);
+            let title = line(
+                ui,
+                label,
+                theme::medium(14.0),
+                palette.text,
+                ui.available_width(),
+                usize::MAX,
+            );
+            let (rect, _) = ui.allocate_exact_size(title.size(), Sense::hover());
+            if ui.is_rect_visible(rect) {
+                title.paint(ui, rect.min, palette.text);
+            }
             if !description.is_empty() {
                 let description = line(
                     ui,
@@ -1340,7 +1482,18 @@ pub fn setting_compact_row(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - reserve).max(80.0));
-            rich_text(ui, label, theme::medium(14.0), palette.text);
+            let title = line(
+                ui,
+                label,
+                theme::medium(14.0),
+                palette.text,
+                ui.available_width(),
+                usize::MAX,
+            );
+            let (rect, _) = ui.allocate_exact_size(title.size(), Sense::hover());
+            if ui.is_rect_visible(rect) {
+                title.paint(ui, rect.min, palette.text);
+            }
             if !description.is_empty() {
                 let description = line(
                     ui,

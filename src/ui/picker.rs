@@ -86,10 +86,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let screen = ctx.content_rect();
-    let x = anchor
-        .left()
-        .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
-    let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
+    let outer_margin = f32::from(FRAME_MARGIN) * 2.0;
+    let width = WIDTH.min((screen.width() - 16.0 - outer_margin).max(200.0));
+    let height = HEIGHT.min((screen.height() * 0.54).max(220.0));
+    let total_w = width + outer_margin;
+    let total_h = height + outer_margin;
+    let x = anchor.left().clamp(
+        screen.left() + 8.0,
+        (screen.right() - total_w - 8.0).max(screen.left() + 8.0),
+    );
+    let y = (anchor.top() - total_h - 10.0).clamp(
+        screen.top() + 8.0,
+        (screen.bottom() - total_h - 8.0).max(screen.top() + 8.0),
+    );
     let area = egui::Area::new(area_id())
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
@@ -98,15 +107,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .fill(palette.overlay)
                 .stroke(Stroke::new(1.0, palette.outline))
                 .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                .inner_margin(Margin::same(10))
+                .inner_margin(Margin::same(FRAME_MARGIN))
                 .shadow(palette.float_shadow())
                 .show(ui, |ui| {
-                    ui.set_width(WIDTH);
-                    ui.set_height(HEIGHT);
+                    ui.set_width(width);
+                    ui.set_height(height);
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    let body_height = HEIGHT - 44.0;
+                    let body_height = (height - 44.0).max(120.0);
                     ui.allocate_ui_with_layout(
-                        vec2(WIDTH, body_height),
+                        vec2(width, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| match tab {
                             PickerTab::Emoji => emoji_tab(app, ui, &palette),
@@ -488,11 +497,14 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
     } else {
         app.reaction_anchor
     };
-    let width = menu.map_or(WIDTH, |menu| {
-        (screen.right() - menu.right() - 32.0).clamp(260.0, WIDTH)
+    let outer_margin = f32::from(FRAME_MARGIN) * 2.0;
+    let max_width = WIDTH.min((screen.width() - 16.0 - outer_margin).max(200.0));
+    let width = menu.map_or(max_width, |menu| {
+        (screen.right() - menu.right() - 32.0).clamp(200.0_f32.min(max_width), max_width)
     });
-    let outer_width = width + f32::from(FRAME_MARGIN) * 2.0;
-    let outer_height = HEIGHT + f32::from(FRAME_MARGIN) * 2.0;
+    let outer_width = width + outer_margin;
+    let height = HEIGHT.min((screen.height() * 0.54).max(220.0));
+    let outer_height = height + f32::from(FRAME_MARGIN) * 2.0;
     let pos = if let Some(menu) = menu
         && menu.right() + outer_width + 16.0 <= screen.right()
     {
@@ -531,7 +543,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                         .shadow(palette.float_shadow())
                         .show(ui, |ui| {
                             ui.set_width(width);
-                            ui.set_height(HEIGHT);
+                            ui.set_height(height);
                             ui.spacing_mut().item_spacing.y = 6.0;
                             ui.horizontal(|ui| {
                                 theme::text(
@@ -1071,7 +1083,8 @@ mod emoji_tests {
     fn place_picker_keeps_the_framed_size_on_screen() {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 450.0));
         let outer_width = WIDTH + f32::from(FRAME_MARGIN) * 2.0;
-        let outer_height = HEIGHT + f32::from(FRAME_MARGIN) * 2.0;
+        let height = HEIGHT.min((screen.height() * 0.54).max(220.0));
+        let outer_height = height + f32::from(FRAME_MARGIN) * 2.0;
         let anchor = Rect::from_min_size(pos2(460.0, 10.0), vec2(34.0, 34.0));
         let inner = place_picker(screen, Some(anchor), WIDTH, HEIGHT);
         let outer = place_picker(screen, Some(anchor), outer_width, outer_height);

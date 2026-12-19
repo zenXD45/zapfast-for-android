@@ -24,8 +24,6 @@ struct Window {
     shown_chat: Option<String>,
     /// The window's height in the last frame, to notice the keyboard opening.
     last_height: Option<f32>,
-    /// Whether the soft keyboard was last requested open against `ShortcutProxyView`.
-    keyboard_open: bool,
 }
 
 /// The system bars, in physical pixels, from the activity's window insets.
@@ -123,47 +121,6 @@ fn safe_area(edges: (i32, i32, i32, i32), pixels_per_point: f32) -> egui::SafeAr
     })
 }
 
-/// Maps a shortcut or editing key queued by `MainActivity` into the
-/// corresponding `egui::Event`s. winit's Android backend never emits
-/// `ModifiersChanged`, and routing Backspace/Delete through the same path
-/// ensures soft-keyboard deletion clears an active selection (e.g. after
-/// Ctrl+A) rather than collapsing or deleting a single character.
-#[cfg(any(target_os = "android", test))]
-fn ctrl_shortcut_events(key: char, clipboard: impl FnOnce() -> Option<String>) -> Vec<egui::Event> {
-    let cmd = egui::Modifiers {
-        ctrl: true,
-        command: true,
-        ..Default::default()
-    };
-    let tap = |key: egui::Key, modifiers: egui::Modifiers| {
-        vec![
-            egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers,
-            },
-            egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: false,
-                repeat: false,
-                modifiers,
-            },
-        ]
-    };
-    match key {
-        'a' => tap(egui::Key::A, cmd),
-        'c' => vec![egui::Event::Copy],
-        'x' => vec![egui::Event::Cut],
-        'v' => clipboard().map(egui::Event::Paste).into_iter().collect(),
-        'z' => tap(egui::Key::Z, cmd),
-        'y' => tap(egui::Key::Z, egui::Modifiers { shift: true, ..cmd }),
-        _ => Vec::new(),
-    }
-}
-
 #[cfg(target_os = "android")]
 impl eframe::App for Window {
     /// egui-winit reports the safe area on iOS only; on Android the app pads
@@ -187,11 +144,6 @@ impl eframe::App for Window {
             self.insets.unwrap_or((0, 0, 0, 0)),
             ctx.pixels_per_point(),
         ));
-        for key in zapfast::android::take_ctrl_shortcuts() {
-            input
-                .events
-                .extend(ctrl_shortcut_events(key, zapfast::android::clipboard_text));
-        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -238,7 +190,9 @@ impl eframe::App for Window {
         rect.max.y -= insets.0.bottom;
         let mut root = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let mut app = self.app.lock().unwrap_or_else(|p| p.into_inner());
+        zapfast::ui::android_input::begin_frame(root.ctx());
         app.frame_ui(&mut root);
+        zapfast::ui::android_input::end_frame(root.ctx());
         // egui-winit on Android does not forward Copy/Cut output to Android's
         // ClipboardManager, so mirror CopyText commands there directly.
         let copied: Vec<String> = ui.ctx().output(|out| {
@@ -254,25 +208,14 @@ impl eframe::App for Window {
             let _ = zapfast::android::copy_text(last);
         }
         // A phone opens a chat with the keyboard down; it comes back when the
-        // field is tapped. Dropping focus hides it, and nothing else did.
+        // field is tapped. Leaving the chat hides any native EditText overlay.
         let chat = app.open_chat.clone();
         if chat != self.shown_chat {
             self.shown_chat = chat;
+            zapfast::android::hide_native_input(None);
             ui.ctx().memory_mut(|memory| {
                 memory.surrender_focus(egui::Id::unique("composer-text"));
             });
-        }
-        // Drive the soft keyboard explicitly against ShortcutProxyView so both
-        // opening the keyboard and intercepting FUTO Ctrl shortcuts work.
-        // Also reopen if Android's Back button hid the keyboard while egui kept
-        // the text field focused and the user taps inside the window again.
-        let wants_keyboard = ui.ctx().output(|out| out.ime.is_some());
-        let ime_visible = self.insets.is_some_and(|(_, _, _, bottom)| bottom > 260);
-        let tapped_closed =
-            wants_keyboard && !ime_visible && ui.ctx().input(|i| i.pointer.any_released());
-        if wants_keyboard != self.keyboard_open || tapped_closed {
-            self.keyboard_open = wants_keyboard;
-            zapfast::android::set_keyboard_open(wants_keyboard);
         }
         // A window is here, so anything the backend waited to hand over can go.
         let startups: Vec<_> = app
@@ -379,7 +322,6 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
                 shrinking: false,
                 shown_chat: None,
                 last_height: None,
-                keyboard_open: false,
             }))
         }),
     );
@@ -390,75 +332,7 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ctrl_shortcut_events, safe_area};
-
-    #[test]
-    fn ctrl_shortcuts_map_to_egui_editing_events() {
-        let none = || None;
-        let a = ctrl_shortcut_events('a', none);
-        assert!(matches!(
-            a.as_slice(),
-            [
-                egui::Event::Key {
-                    key: egui::Key::A,
-                    pressed: true,
-                    modifiers,
-                    ..
-                },
-                egui::Event::Key {
-                    key: egui::Key::A,
-                    pressed: false,
-                    ..
-                }
-            ] if modifiers.ctrl && modifiers.command
-        ));
-        assert!(matches!(
-            ctrl_shortcut_events('c', none).as_slice(),
-            [egui::Event::Copy]
-        ));
-        assert!(matches!(
-            ctrl_shortcut_events('x', none).as_slice(),
-            [egui::Event::Cut]
-        ));
-        assert!(matches!(
-            ctrl_shortcut_events('v', || Some("hello".into())).as_slice(),
-            [egui::Event::Paste(text)] if text == "hello"
-        ));
-        assert!(ctrl_shortcut_events('v', none).is_empty());
-        assert!(matches!(
-            ctrl_shortcut_events('z', none).as_slice(),
-            [
-                egui::Event::Key {
-                    key: egui::Key::Z,
-                    pressed: true,
-                    modifiers,
-                    ..
-                },
-                egui::Event::Key {
-                    key: egui::Key::Z,
-                    pressed: false,
-                    ..
-                }
-            ] if modifiers.ctrl && modifiers.command && !modifiers.shift
-        ));
-        assert!(matches!(
-            ctrl_shortcut_events('y', none).as_slice(),
-            [
-                egui::Event::Key {
-                    key: egui::Key::Z,
-                    pressed: true,
-                    modifiers,
-                    ..
-                },
-                egui::Event::Key {
-                    key: egui::Key::Z,
-                    pressed: false,
-                    ..
-                }
-            ] if modifiers.ctrl && modifiers.command && modifiers.shift
-        ));
-        assert!(ctrl_shortcut_events('q', none).is_empty());
-    }
+    use super::safe_area;
 
     #[test]
     fn the_status_and_navigation_bars_are_padding_in_points() {

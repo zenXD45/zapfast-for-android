@@ -4,9 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(not(target_os = "android"))]
+use egui::KeyboardShortcut;
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers,
-    Rect, Sense, Stroke, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, Frame, Key, Layout, Margin, Modifiers, Rect, Sense,
+    Stroke, Vec2, pos2, vec2,
 };
 
 use crate::animation;
@@ -1154,6 +1156,7 @@ fn subtitle(app: &App, chat: &Chat) -> (String, Color32) {
 /// Byte position of a freshly typed standalone trigger immediately before
 /// the text cursor. Colons inside times and URLs, and `@` inside addresses,
 /// remain ordinary text.
+#[cfg(any(not(target_os = "android"), test))]
 fn standalone_trigger(text: &str, cursor: usize, trigger: char) -> Option<usize> {
     let cursor = text
         .char_indices()
@@ -1781,7 +1784,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let id = composer_id();
             let has_focus = ui.memory(|memory| memory.has_focus(id));
             let enter_sends = app.settings.enter_sends;
-            let (typed_colon, typed_at) = ui.input(|input| {
+            let (_typed_colon, _typed_at) = ui.input(|input| {
                 let typed = |needle: &str| {
                     input
                         .events
@@ -1994,12 +1997,106 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 ui.spacing_mut().interact_size.y = 0.0;
                                 // Keep emoji in the buffer so character offsets match, then
                                 // paint their color bitmaps over the transparent glyphs.
+                                #[cfg(not(target_os = "android"))]
                                 let mut clusters: Vec<(usize, usize, String)> = Vec::new();
+                                #[cfg(not(target_os = "android"))]
                                 let format = egui::TextFormat::simple(
                                     theme::regular(BODY_SIZE),
                                     palette.text,
                                 );
-                                let composer_rtl = crate::bidi::base_rtl(&app.composer);
+                                let _composer_rtl = crate::bidi::base_rtl(&app.composer);
+                                let _caret_before = egui::TextEdit::load_state(ui.ctx(), id)
+                                    .and_then(|state| state.cursor.char_range());
+                                let wrap = ui.available_width();
+                                ui.ctx().data_mut(|data| data.insert_temp(wrap_id, wrap));
+                                let hint_str = if app.pending.is_empty() {
+                                    crate::i18n::gettext(app.locale, "Type a message")
+                                        .into_owned()
+                                } else {
+                                    crate::i18n::gettext(app.locale, "Add a caption")
+                                        .into_owned()
+                                };
+                                #[cfg(target_os = "android")]
+                                {
+                                    let field_rect = Rect::from_min_size(
+                                        ui.cursor().min,
+                                        vec2(wrap.max(40.0), text_height + overhang),
+                                    );
+                                    let resp = ui.allocate_rect(field_rect, Sense::click());
+                                    let want_focus = app.focus_composer
+                                        && app.image_preview.is_none()
+                                        && app.sticker_view.is_none()
+                                        && app.picker.is_none()
+                                        && app.dialog.is_none();
+                                    if want_focus {
+                                        app.focus_composer = false;
+                                    }
+                                    let sync = if app.image_preview.is_none()
+                                        && app.sticker_view.is_none()
+                                        && app.picker.is_none()
+                                        && app.dialog.is_none()
+                                    {
+                                        super::android_input::sync_field(
+                                            ui.ctx(),
+                                            "composer-text",
+                                            field_rect,
+                                            &mut app.composer,
+                                            &hint_str,
+                                            true,
+                                            enter_sends,
+                                            palette.text,
+                                            palette.dim,
+                                            BODY_SIZE,
+                                            resp.clicked() || want_focus,
+                                        )
+                                    } else {
+                                        super::android_input::deactivate(ui.ctx(), "composer-text");
+                                        super::android_input::FieldSync::default()
+                                    };
+                                    if !sync.active {
+                                        let shown = if app.composer.is_empty() {
+                                            hint_str.as_str()
+                                        } else {
+                                            app.composer.as_str()
+                                        };
+                                        let color = if app.composer.is_empty() {
+                                            palette.dim
+                                        } else {
+                                            palette.text
+                                        };
+                                        let galley = widgets::line(
+                                            ui,
+                                            shown,
+                                            theme::regular(BODY_SIZE),
+                                            color,
+                                            wrap.max(40.0),
+                                            6,
+                                        );
+                                        galley.paint(
+                                            ui,
+                                            pos2(field_rect.left(), field_rect.top() + f32::from(margin.top)),
+                                            color,
+                                        );
+                                    }
+                                    if sync.changed {
+                                        app.actions.push(Action::Composing {
+                                            chat: chat.id.clone(),
+                                            composing: true,
+                                        });
+                                    }
+                                    if sync.submitted {
+                                        send_click = true;
+                                    }
+                                    ui.ctx().data_mut(|data| {
+                                        data.insert_temp(composer_text_id(), field_rect);
+                                    });
+                                }
+                                #[cfg(not(target_os = "android"))]
+                                {
+                                let composer_rtl = _composer_rtl;
+                                let caret_before = _caret_before;
+                                let selection_before = caret_before.filter(|range| !range.is_empty());
+                                let (typed_colon, typed_at) = (_typed_colon, _typed_at);
                                 let mut layouter = |ui: &egui::Ui,
                                                     text: &dyn egui::TextBuffer,
                                                     wrap: f32| {
@@ -2013,22 +2110,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     clusters = found;
                                     galley
                                 };
-                                let wrap = ui.available_width();
-                                ui.ctx().data_mut(|data| data.insert_temp(wrap_id, wrap));
-                                let caret_before = egui::TextEdit::load_state(ui.ctx(), id)
-                                    .and_then(|state| state.cursor.char_range());
-                                let selection_before = caret_before.filter(|range| !range.is_empty());
                                 let mut output = egui::TextEdit::multiline(&mut app.composer)
                                     .id(id)
                                     .frame(Frame::NONE.inner_margin(margin))
                                     .hint_text(
-                                        egui::RichText::new(if app.pending.is_empty() {
-                                            crate::i18n::gettext(app.locale, "Type a message")
-                                                .into_owned()
-                                        } else {
-                                            crate::i18n::gettext(app.locale, "Add a caption")
-                                                .into_owned()
-                                        })
+                                        egui::RichText::new(hint_str)
                                         .color(palette.dim)
                                         .font(theme::regular(BODY_SIZE)),
                                     )
@@ -2250,20 +2336,21 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 {
                                     app.emoji_start = None;
                                 }
-                                if app.mention_start.is_some()
-                                    && active_mention(&app.composer, app.mention_start, cursor)
-                                        .is_none()
-                                {
-                                    app.mention_start = None;
-                                }
-                                // The composer waits for the image preview to
-                                // close before taking focus back.
-                                if app.focus_composer
-                                    && app.image_preview.is_none()
-                                    && app.sticker_view.is_none()
-                                {
-                                    app.focus_composer = false;
-                                    response.request_focus();
+                                    if app.mention_start.is_some()
+                                        && active_mention(&app.composer, app.mention_start, cursor)
+                                            .is_none()
+                                    {
+                                        app.mention_start = None;
+                                    }
+                                    // The composer waits for the image preview to
+                                    // close before taking focus back.
+                                    if app.focus_composer
+                                        && app.image_preview.is_none()
+                                        && app.sticker_view.is_none()
+                                    {
+                                        app.focus_composer = false;
+                                        response.request_focus();
+                                    }
                                 }
                             });
                         ui.add_space(bottom - f32::from(margin.bottom));
@@ -5871,7 +5958,7 @@ fn bubble(
         reply_on_double_click(&strip, message, actions);
         // A phone's long press opens the message's action menu, as on WhatsApp;
         // multi-select stays inside that menu.
-        if strip.long_touched() {
+        if strip.long_touched() || widgets::fast_long_press(ui, &strip) {
             actions.push(Action::OpenMessageMenu(message.id.clone()));
         }
     }
@@ -11223,7 +11310,7 @@ fn rich_body(
             Sense::CLICK | Sense::DRAG
         },
     );
-    if response.long_touched() && !view.selecting {
+    if (response.long_touched() || widgets::fast_long_press(ui, &response)) && !view.selecting {
         actions.push(Action::OpenMessageMenu(message.id.clone()));
     }
     // The expanded target owns pointer input in the padding. Preserve the

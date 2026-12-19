@@ -141,9 +141,10 @@ fn menu(app: &mut App, button: &egui::Response) {
         egui::Popup::open_id(&button.ctx, popup_id);
     }
     let entries = entries(app);
+    let menu_w = (button.ctx.content_rect().width() - 16.0).clamp(200.0, MENU_WIDTH);
     egui::Popup::menu(button)
         .id(popup_id)
-        .width(MENU_WIDTH)
+        .width(menu_w)
         .frame(widgets::menu_frame(&palette))
         // Rows and items close the menu themselves; the bell leaves it open,
         // so it shows what changed.

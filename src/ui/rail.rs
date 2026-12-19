@@ -22,8 +22,6 @@ pub const WIDTH: f32 = 52.0;
 pub const BOTTOM_HEIGHT: f32 = 64.0;
 /// Pill behind the active icon in the bottom navigation bar.
 const BOTTOM_PILL: Vec2 = vec2(48.0, 28.0);
-/// Width reserved for our own avatar at the trailing end of the bottom bar.
-const BOTTOM_AVATAR_SLOT: f32 = 48.0;
 /// Height of the cell that holds the button bringing the chat list back.
 const CELL: f32 = 48.0;
 /// The lit square behind a destination's icon.
@@ -405,21 +403,15 @@ pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
             BottomTab::Updates,
             BottomTab::Calls,
         ];
-        // Four tabs with Calls directly left of the account avatar at the right corner.
-        let tabs_width = (full.width() - BOTTOM_AVATAR_SLOT).max(0.0);
-        let slot_width = tabs_width / tabs.len() as f32;
+        // Five equal-width slots so Profile aligns with the other four tabs
+        // with uniform spacing and a matching label underneath.
+        let slot_width = full.width() / 5.0;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for tab in tabs {
                 bottom_tab_button(app, ui, &palette, tab, slot_width);
             }
-            ui.allocate_ui_with_layout(
-                vec2(BOTTOM_AVATAR_SLOT, BOTTOM_HEIGHT),
-                egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                |ui| {
-                    super::accounts::avatar_button(app, ui, 30.0).tab_stop(Stop::Profile);
-                },
-            );
+            bottom_profile_button(app, ui, &palette, slot_width);
         });
     });
     let rect = response.response.rect;
@@ -625,6 +617,41 @@ fn bottom_tab_button(
     }
 }
 
+/// Fifth bottom-bar slot: our account avatar centered identically to the four
+/// navigation tabs with a matching "Profile" label underneath.
+fn bottom_profile_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette, width: f32) {
+    let label = gettext(app.locale, "Profile");
+    let (cell, _) = ui.allocate_exact_size(vec2(width, BOTTOM_HEIGHT), Sense::hover());
+    let avatar_size = 24.0;
+    let pill = Rect::from_center_size(egui::pos2(cell.center().x, cell.top() + 22.0), BOTTOM_PILL);
+    let avatar_rect = Rect::from_center_size(pill.center(), egui::Vec2::splat(avatar_size));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(avatar_rect)
+            .layout(egui::Layout::centered_and_justified(
+                egui::Direction::LeftToRight,
+            )),
+        |ui| {
+            super::accounts::avatar_button(app, ui, avatar_size).tab_stop(Stop::Profile);
+        },
+    );
+    if ui.is_rect_visible(cell) {
+        let text = widgets::line(
+            ui,
+            label.as_ref(),
+            theme::regular(10.5),
+            palette.secondary,
+            (width - 6.0).max(0.0),
+            1,
+        );
+        text.paint(
+            ui,
+            egui::pos2(cell.center().x - text.size().x / 2.0, pill.bottom() + 4.0),
+            palette.secondary,
+        );
+    }
+}
+
 /// Stable id of the header More menu popup on Android.
 pub(super) fn more_menu_id() -> egui::Id {
     egui::Id::unique("header-more-menu")
@@ -645,9 +672,10 @@ pub(super) fn more_menu(app: &mut App, response: &egui::Response) {
     .into_iter()
     .filter(|destination| destination.offered(app))
     .collect();
+    let max_w = (response.ctx.content_rect().width() - 16.0).clamp(160.0, 220.0);
     egui::Popup::menu(response)
         .id(more_menu_id())
-        .width(220.0)
+        .width(max_w)
         .frame(widgets::menu_frame(&palette))
         .show(|ui| {
             for destination in folders {

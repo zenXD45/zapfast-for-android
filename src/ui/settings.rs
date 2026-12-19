@@ -566,7 +566,7 @@ fn sections(app: &App) -> Vec<Section> {
                 egui::TextEdit::singleline(&mut code)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
-                    .desired_width(220.0)
+                    .desired_width(220.0_f32.min(ui.available_width()))
                     .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
                     .password(true),
             );
@@ -854,7 +854,7 @@ fn sections(app: &App) -> Vec<Section> {
                 .hint_text("socks5h://127.0.0.1:9050")
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
-                .desired_width(220.0),
+                .desired_width(220.0_f32.min(ui.available_width())),
         );
         if response.lost_focus() {
             app.actions.push(Action::SetProxy(draft.clone()));
@@ -881,7 +881,7 @@ fn sections(app: &App) -> Vec<Section> {
                 egui::TextEdit::singleline(&mut app.settings.giphy_key)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
-                    .desired_width(220.0),
+                    .desired_width(220.0_f32.min(ui.available_width())),
             );
             if response.changed() {
                 app.actions.push(Action::SettingsChanged);
@@ -1008,17 +1008,30 @@ fn sections(app: &App) -> Vec<Section> {
     }
     about_section.block(about_keywords, |ui, app| about(app, ui));
 
-    vec![
-        appearance,
-        chats,
-        notifications,
-        devices,
-        privacy,
-        system,
-        account_section,
-        files,
-        about_section,
-    ]
+    if cfg!(target_os = "android") {
+        vec![
+            account_section,
+            appearance,
+            chats,
+            notifications,
+            privacy,
+            files,
+            system,
+            about_section,
+        ]
+    } else {
+        vec![
+            appearance,
+            chats,
+            notifications,
+            devices,
+            privacy,
+            system,
+            account_section,
+            files,
+            about_section,
+        ]
+    }
 }
 
 /// The app lock: a password, how long ZapFast may go unused, and the form

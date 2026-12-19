@@ -28,7 +28,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .resizable(false)
         .auto_sized()
         .frame(frame)
-        .default_width(420.0)
+        .default_width((ctx.content_rect().width() - 24.0).clamp(240.0, 420.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(420.0_f32.min((ctx.content_rect().width() - 64.0).max(240.0)));

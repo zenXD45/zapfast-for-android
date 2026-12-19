@@ -2197,9 +2197,16 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     }
     // fastframe's menu measures its rows in the reader's language, so it is
     // as wide as its longest label there (#1162).
+    let menu_id = response.id.with("popup");
+    if widgets::fast_long_press(ui, &response) && !egui::Popup::is_id_open(ui.ctx(), menu_id) {
+        let at = ui
+            .input(|i| i.pointer.latest_pos())
+            .unwrap_or_else(|| response.rect.center());
+        fastframe_ui::Menu::open_at(ui.ctx(), menu_id, at);
+    }
     let menu = fastframe_ui::Menu::new()
-        .id(response.id.with("popup"))
-        .min_width(MENU_MIN_WIDTH);
+        .id(menu_id)
+        .min_width(MENU_MIN_WIDTH.min((ui.ctx().content_rect().width() - 16.0).max(160.0)));
     #[cfg(any(test, feature = "demo"))]
     let menu = if app.open_chat_menu.as_deref() == Some(chat.id.as_str()) {
         let id = chat_menu_id(&chat.id);

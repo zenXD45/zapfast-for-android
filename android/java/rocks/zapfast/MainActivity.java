@@ -19,13 +19,16 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
@@ -72,135 +75,193 @@ public class MainActivity extends NativeActivity {
     /** Whether an in-app picker, the camera or a permission prompt is in front. */
     private static volatile boolean busy;
 
-    /** Tracks Ctrl when a soft keyboard sends Ctrl down/up as separate KeyEvents. */
-    private boolean ctrlHeld;
-
     /**
-     * Transparent focusable view that supplies an InputConnection so soft
-     * keyboards (such as FUTO Keyboard) deliver Ctrl+A/C/V/X/Z/Y through Java
-     * before NativeActivity's AInputQueue hands them to winit as plain letters.
-     * Opened explicitly via setKeyboardOpen(true) so showSoftInput targets this
-     * exact view instead of being ignored on an unfocused DecorView.
+     * Real native Android EditText overlaid directly over whichever egui text
+     * field is currently active (chat composer or any search bar). Gives full
+     * native IME support: FUTO Keyboard Ctrl+A/C/V/X/Z and Ctrl+A+Backspace,
+     * autocorrect, swipe typing, voice input, selection handles, and native
+     * copy/paste toolbar with zero AInputQueue/winit race conditions.
      */
-    private ShortcutProxyView shortcutProxy;
+    private EditText nativeInput;
+    private String nativeInputId = "";
+    private int nativeInputRev = 0;
+    private boolean nativeInputEnterSends = false;
+    private boolean nativeInputMultiline = false;
+    private boolean updatingNativeInput = false;
+    private int lastInputX = -1;
+    private int lastInputY = -1;
+    private int lastInputW = -1;
+    private int lastInputH = -1;
 
-    /** Whether egui currently has a text editor focused and requested the keyboard. */
-    private volatile boolean imeActive;
-
-    private final class ShortcutProxyView extends View {
-        ShortcutProxyView() {
-            super(MainActivity.this);
-            setFocusable(false);
-            setFocusableInTouchMode(false);
-            setClickable(false);
-            setLongClickable(false);
-            setAlpha(0f);
+    private void ensureNativeInput() {
+        if (nativeInput != null) {
+            return;
         }
+        nativeInput = new EditText(this);
+        nativeInput.setBackground(null);
+        nativeInput.setPadding(0, 0, 0, 0);
+        nativeInput.setIncludeFontPadding(false);
+        nativeInput.setVisibility(View.GONE);
+        nativeInput.setSaveEnabled(false);
+        nativeInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
 
-        @Override
-        public boolean onCheckIsTextEditor() {
-            return imeActive;
-        }
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
 
-        @Override
-        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-            outAttrs.inputType = EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
-            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
-            return new BaseInputConnection(this, false) {
-                @Override
-                public boolean sendKeyEvent(KeyEvent event) {
-                    if (handleCtrlShortcut(event)) {
-                        return true;
-                    }
-                    return super.sendKeyEvent(event);
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (!updatingNativeInput && !nativeInputId.isEmpty()) {
+                    onNativeInputText(nativeInputId, nativeInputRev, s.toString());
                 }
-
-                @Override
-                public boolean performContextMenuAction(int id) {
-                    int mapped = 0;
-                    if (id == android.R.id.selectAll) {
-                        mapped = 'a';
-                    } else if (id == android.R.id.copy) {
-                        mapped = 'c';
-                    } else if (id == android.R.id.paste) {
-                        mapped = 'v';
-                    } else if (id == android.R.id.cut) {
-                        mapped = 'x';
-                    } else if (id == android.R.id.undo) {
-                        mapped = 'z';
-                    } else if (id == android.R.id.redo) {
-                        mapped = 'y';
-                    }
-                    if (mapped != 0) {
-                        onCtrlShortcut(mapped);
-                        return true;
-                    }
-                    return super.performContextMenuAction(id);
-                }
-            };
-        }
+            }
+        });
+        nativeInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (nativeInputId.isEmpty()) {
+                return false;
+            }
+            boolean submitAction =
+                actionId == EditorInfo.IME_ACTION_SEND
+                    || actionId == EditorInfo.IME_ACTION_SEARCH
+                    || actionId == EditorInfo.IME_ACTION_DONE
+                    || actionId == EditorInfo.IME_ACTION_GO;
+            boolean enterKey =
+                event != null
+                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN
+                    && !event.isShiftPressed()
+                    && (nativeInputEnterSends || !nativeInputMultiline);
+            if (submitAction || enterKey) {
+                onNativeInputSubmit(nativeInputId, nativeInputRev);
+                return true;
+            }
+            return false;
+        });
+        nativeInput.setOnKeyListener((v, keyCode, event) -> {
+            if (!nativeInputId.isEmpty()
+                    && keyCode == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN
+                    && !event.isShiftPressed()
+                    && (nativeInputEnterSends || !nativeInputMultiline)) {
+                onNativeInputSubmit(nativeInputId, nativeInputRev);
+                return true;
+            }
+            return false;
+        });
+        nativeInput.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus && !updatingNativeInput && !nativeInputId.isEmpty()) {
+                onNativeInputBlur(nativeInputId, nativeInputRev);
+            }
+        });
+        addContentView(
+            nativeInput,
+            new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.START));
     }
 
-    /** Shows or hides the soft keyboard against ShortcutProxyView on the UI thread. */
-    public void setKeyboardOpen(boolean open) {
+    /** Shows or repositions the native EditText over an egui text field. */
+    public void showNativeInput(
+        String id,
+        int rev,
+        float x,
+        float y,
+        float w,
+        float h,
+        String text,
+        String hint,
+        boolean multiline,
+        boolean enterSends,
+        int textColor,
+        int hintColor,
+        float textSizePx,
+        boolean requestFocus
+    ) {
         runOnUiThread(() -> {
-            if (shortcutProxy == null) {
-                return;
+            ensureNativeInput();
+            boolean changedField = !id.equals(nativeInputId) || rev != nativeInputRev;
+            if (changedField) {
+                nativeInputId = id;
+                nativeInputRev = rev;
+                nativeInputMultiline = multiline;
+                nativeInputEnterSends = enterSends;
+                updatingNativeInput = true;
+                int inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+                if (multiline) {
+                    inputType |= InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+                }
+                nativeInput.setInputType(inputType);
+                nativeInput.setSingleLine(!multiline);
+                if (multiline) {
+                    nativeInput.setMaxLines(6);
+                    nativeInput.setGravity(Gravity.TOP | Gravity.START);
+                } else {
+                    nativeInput.setMaxLines(1);
+                    nativeInput.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                }
+                int imeAction = enterSends
+                    ? EditorInfo.IME_ACTION_SEND
+                    : (multiline ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_SEARCH);
+                nativeInput.setImeOptions(imeAction | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                nativeInput.setTextColor(textColor);
+                nativeInput.setHintTextColor(hintColor);
+                nativeInput.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(12f, textSizePx));
+                nativeInput.setHint(hint);
+                nativeInput.setText(text);
+                nativeInput.setSelection(nativeInput.getText().length());
+                updatingNativeInput = false;
             }
-            InputMethodManager imm =
-                (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (imm == null) {
-                return;
+            int ix = Math.round(x);
+            int iy = Math.round(y);
+            int iw = Math.max(1, Math.round(w));
+            int ih = Math.max(1, Math.round(h));
+            if (ix != lastInputX || iy != lastInputY || iw != lastInputW || ih != lastInputH
+                    || nativeInput.getVisibility() != View.VISIBLE) {
+                lastInputX = ix;
+                lastInputY = iy;
+                lastInputW = iw;
+                lastInputH = ih;
+                FrameLayout.LayoutParams params =
+                    new FrameLayout.LayoutParams(iw, ih, Gravity.TOP | Gravity.START);
+                params.leftMargin = ix;
+                params.topMargin = iy;
+                nativeInput.setLayoutParams(params);
+                nativeInput.setVisibility(View.VISIBLE);
             }
-            if (open) {
-                imeActive = true;
-                shortcutProxy.setFocusable(true);
-                shortcutProxy.setFocusableInTouchMode(true);
-                shortcutProxy.requestFocus();
-                imm.restartInput(shortcutProxy);
-                imm.showSoftInput(shortcutProxy, InputMethodManager.SHOW_IMPLICIT);
-            } else {
-                imeActive = false;
-                imm.hideSoftInputFromWindow(shortcutProxy.getWindowToken(), 0);
-                shortcutProxy.clearFocus();
-                shortcutProxy.setFocusable(false);
-                shortcutProxy.setFocusableInTouchMode(false);
+            if (requestFocus || changedField) {
+                nativeInput.requestFocus();
+                InputMethodManager imm =
+                    (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(nativeInput, InputMethodManager.SHOW_IMPLICIT);
+                }
             }
         });
     }
 
-    private boolean handleCtrlShortcut(KeyEvent event) {
-        int action = event.getAction();
-        int code = event.getKeyCode();
-        if (code == KeyEvent.KEYCODE_CTRL_LEFT || code == KeyEvent.KEYCODE_CTRL_RIGHT) {
-            ctrlHeld = action == KeyEvent.ACTION_DOWN;
-            return false;
-        }
-        boolean ctrl = event.isCtrlPressed() || ctrlHeld;
-        if (!ctrl) {
-            return false;
-        }
-        int mapped = 0;
-        if (code == KeyEvent.KEYCODE_A) {
-            mapped = 'a';
-        } else if (code == KeyEvent.KEYCODE_C) {
-            mapped = 'c';
-        } else if (code == KeyEvent.KEYCODE_V) {
-            mapped = 'v';
-        } else if (code == KeyEvent.KEYCODE_X) {
-            mapped = 'x';
-        } else if (code == KeyEvent.KEYCODE_Z) {
-            mapped = event.isShiftPressed() ? 'y' : 'z';
-        } else if (code == KeyEvent.KEYCODE_Y) {
-            mapped = 'y';
-        }
-        if (mapped == 0) {
-            return false;
-        }
-        if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-            onCtrlShortcut(mapped);
-        }
-        return true;
+    /** Hides the native EditText and soft keyboard when leaving or clearing focus. */
+    public void hideNativeInput(String expectedId) {
+        runOnUiThread(() -> {
+            if (nativeInput == null) {
+                return;
+            }
+            if (expectedId != null && !expectedId.isEmpty() && !expectedId.equals(nativeInputId)) {
+                return;
+            }
+            updatingNativeInput = true;
+            nativeInputId = "";
+            nativeInput.clearFocus();
+            nativeInput.setVisibility(View.GONE);
+            updatingNativeInput = false;
+            lastInputX = -1;
+            lastInputY = -1;
+            lastInputW = -1;
+            lastInputH = -1;
+            InputMethodManager imm =
+                (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(nativeInput.getWindowToken(), 0);
+            }
+        });
     }
 
     /** Called once the chosen files are copied, on a worker thread. */
@@ -229,8 +290,14 @@ public class MainActivity extends NativeActivity {
     public static native void onNotificationOpened(
         int id, String account, String chat, String message);
 
-    /** Called when a keyboard shortcut like Ctrl+A/C/V/X/Z arrives. */
-    public static native void onCtrlShortcut(int key);
+    /** Called when text changes inside the native Android EditText overlay. */
+    public static native void onNativeInputText(String id, int rev, String text);
+
+    /** Called when the user presses Send / Search / Enter in the native EditText. */
+    public static native void onNativeInputSubmit(String id, int rev);
+
+    /** Called when the native EditText loses focus. */
+    public static native void onNativeInputBlur(String id, int rev);
 
     /** Puts text on the system clipboard, so another app can paste it. */
     public void copyText(String text) {
@@ -253,10 +320,6 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        shortcutProxy = new ShortcutProxyView();
-        addContentView(
-            shortcutProxy,
-            new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.START));
         createNotificationChannels();
         ArrayList<String> permissions = new ArrayList<>();
         // A voice message needs the microphone, which Android grants at
@@ -286,7 +349,6 @@ public class MainActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
-        ctrlHeld = false;
         if (!busy && background()) {
             try {
                 LinkService.start(this);
@@ -300,18 +362,7 @@ public class MainActivity extends NativeActivity {
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
-        if (!hasFocus) {
-            ctrlHeld = false;
-        }
         super.onWindowFocusChanged(hasFocus);
-    }
-
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        if (handleCtrlShortcut(event)) {
-            return true;
-        }
-        return super.dispatchKeyEvent(event);
     }
 
     @Override

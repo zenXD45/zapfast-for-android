@@ -209,8 +209,8 @@ void main() {
     vec2 light = normalize(vec2(-0.65, 0.76));
     float facing = dot(n, light);
     float spec_line = smoothstep(-2.4, -0.35, d) * (1.0 - smoothstep(-0.35, 0.75, d));
-    float fresnel = pow(edge, 2.2) * (0.35 + 0.65 * max(facing, 0.0));
-    float bounce = pow(edge, 3.0) * max(-facing, 0.0) * 0.45;
+    float fresnel = pow(max(edge, 0.0001), 2.2) * (0.35 + 0.65 * max(facing, 0.0));
+    float bounce = pow(max(edge, 0.0001), 3.0) * max(-facing, 0.0) * 0.45;
     float sheen = (spec_line * (0.45 + 0.55 * max(facing, 0.0)) + fresnel * 0.35 + bounce) * u_rim;
     vec3 gloss = mix(vec3(1.0), vec3(0.92, 0.97, 1.0), u_dark);
     vec3 glass_rgb = clamp(tinted + gloss * sheen, 0.0, 1.0);
@@ -224,7 +224,7 @@ impl Glass {
     unsafe fn new(gl: &glow::Context) -> Option<Self> {
         let version = egui_glow::ShaderVersion::get(gl);
         if !version.is_new_shader_interface() {
-            log::info!("frosted header unavailable: {version:?} shaders");
+            log::error!("liquid glass unavailable: {version:?} shaders");
             return None;
         }
         let header = version.version_declaration();
@@ -233,14 +233,16 @@ impl Glass {
             let compose = program(gl, header, COMPOSE)?;
             let liquid = program(gl, header, LIQUID)?;
             let vao = gl.create_vertex_array().ok()?;
-            Some(Self {
+            let glass = Some(Self {
                 blur,
                 compose,
                 liquid,
                 vao,
                 sharp: Target::new(gl)?,
                 small: [Target::new(gl)?, Target::new(gl)?],
-            })
+            });
+            log::info!("liquid glass shaders ready ({version:?})");
+            glass
         }
     }
 
@@ -272,31 +274,31 @@ impl Glass {
             }
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
-            // The sharp copy, and the small one to blur.
+            // Copy from the bound screen framebuffer via copy_tex_sub_image_2d,
+            // which avoids GL_INVALID_OPERATION from glBlitFramebuffer format
+            // mismatches on Android Mali/Adreno default framebuffers.
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, screen);
-            for (target, filter) in [(&self.sharp, glow::NEAREST), (&self.small[0], glow::LINEAR)] {
-                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target.framebuffer));
-                gl.blit_framebuffer(
-                    x,
-                    y,
-                    x + w,
-                    y + h,
-                    0,
-                    0,
-                    target.size.0,
-                    target.size.1,
-                    glow::COLOR_BUFFER_BIT,
-                    filter,
-                );
-            }
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.sharp.texture));
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, x, y, w, h);
             gl.bind_vertex_array(Some(self.vao));
             gl.use_program(Some(self.blur));
-            gl.active_texture(glow::TEXTURE0);
             gl.uniform_1_i32(gl.get_uniform_location(self.blur, "u_texture").as_ref(), 0);
             let step = gl.get_uniform_location(self.blur, "u_step");
             gl.viewport(0, 0, small.0, small.1);
+            // Downsample sharp -> small[0] with an initial horizontal blur pass.
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.small[0].framebuffer));
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.sharp.texture));
+            gl.uniform_2_f32(step.as_ref(), 1.5 / w as f32, 0.0);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            // Finish vertical pass into small[1], then copy back into small[0]
+            // (and repeat for extra blur passes on desktop).
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.small[1].framebuffer));
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.small[0].texture));
+            gl.uniform_2_f32(step.as_ref(), 0.0, 1.5 / h as f32);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
             for _ in 0..PASSES {
-                for (from, to, direction) in [(0, 1, (1.0, 0.0)), (1, 0, (0.0, 1.0))] {
+                for (from, to, direction) in [(1, 0, (1.0, 0.0)), (0, 1, (0.0, 1.0))] {
                     gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.small[to].framebuffer));
                     gl.bind_texture(glow::TEXTURE_2D, Some(self.small[from].texture));
                     gl.uniform_2_f32(
@@ -307,6 +309,11 @@ impl Glass {
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 }
             }
+            // Final blurred result lives in small[1]; move reference cleanly:
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.small[0].framebuffer));
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.small[1].texture));
+            gl.uniform_2_f32(step.as_ref(), 0.0, 0.0);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
             // Back onto the screen, within the clip.
             gl.bind_framebuffer(glow::FRAMEBUFFER, screen);
             gl.viewport(x, y, w, h);
@@ -430,10 +437,17 @@ unsafe fn program(gl: &glow::Context, header: &str, fragment: &str) -> Option<gl
             (glow::FRAGMENT_SHADER, fragment),
         ] {
             let shader = gl.create_shader(kind).ok()?;
-            gl.shader_source(shader, &format!("{header}{source}"));
+            // OpenGL ES 3.00 (Android Mali/Adreno) rejects fragment shaders
+            // without a default float precision qualifier.
+            let full = if kind == glow::FRAGMENT_SHADER {
+                format!("{header}\n#ifdef GL_ES\nprecision highp float;\n#endif\n{source}")
+            } else {
+                format!("{header}\n{source}")
+            };
+            gl.shader_source(shader, &full);
             gl.compile_shader(shader);
             if !gl.get_shader_compile_status(shader) {
-                log::warn!("frosted header shader: {}", gl.get_shader_info_log(shader));
+                log::error!("liquid glass shader: {}", gl.get_shader_info_log(shader));
                 return None;
             }
             gl.attach_shader(program, shader);
@@ -445,10 +459,7 @@ unsafe fn program(gl: &glow::Context, header: &str, fragment: &str) -> Option<gl
             gl.delete_shader(shader);
         }
         if !gl.get_program_link_status(program) {
-            log::warn!(
-                "frosted header program: {}",
-                gl.get_program_info_log(program)
-            );
+            log::error!("liquid glass program: {}", gl.get_program_info_log(program));
             return None;
         }
         Some(program)

@@ -19,8 +19,32 @@ pub fn data_dir() -> Option<PathBuf> {
     DATA_DIR.get().cloned()
 }
 
-/// The system pickers. The desktop build has rfd for this; Android answers
-/// through its activity, which is why the app has one of its own.
+/// Event emitted by the native Android `EditText` overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeInputEvent {
+    Text { id: String, rev: u32, text: String },
+    Submit { id: String, rev: u32 },
+    Blur { id: String, rev: u32 },
+}
+
+/// Parameters for showing or repositioning the native Android `EditText` overlay.
+#[derive(Clone, Debug)]
+pub struct NativeInputSpec<'a> {
+    pub id: &'a str,
+    pub rev: u32,
+    pub rect_px: [f32; 4],
+    pub text: &'a str,
+    pub hint: &'a str,
+    pub multiline: bool,
+    pub enter_sends: bool,
+    pub text_argb: i32,
+    pub hint_argb: i32,
+    pub text_size_px: f32,
+    pub request_focus: bool,
+}
+
+/// The system pickers and native text overlay. The desktop build has rfd and
+/// egui TextEdit; Android answers through its activity.
 #[cfg(target_os = "android")]
 mod activity {
     use std::os::raw::c_void;
@@ -28,15 +52,17 @@ mod activity {
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use std::time::Duration;
 
+    use super::{NativeInputEvent, NativeInputSpec};
+
     /// Where the activity lives, given by the entry: the VM and the Activity.
     static APP: OnceLock<(usize, usize)> = OnceLock::new();
 
     /// The files the Java side has copied, once a picker answers.
     static PICKED: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
     static PICKED_READY: Condvar = Condvar::new();
-    /// Ctrl shortcuts intercepted by `MainActivity.dispatchKeyEvent`.
-    static CTRL_SHORTCUTS: Mutex<Vec<char>> = Mutex::new(Vec::new());
-    /// Wakes the native event loop when a Ctrl shortcut arrives from Java.
+    /// Events queued by the native Android EditText overlay.
+    static NATIVE_INPUT_EVENTS: Mutex<Vec<NativeInputEvent>> = Mutex::new(Vec::new());
+    /// Wakes the native event loop when native EditText events arrive from Java.
     static CTRL_WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
     /// Live native notifications, keyed by the id in their PendingIntent.
@@ -284,13 +310,13 @@ mod activity {
         Some(std::borrow::Cow::from(&*text).into_owned())
     }
 
-    /// Registers a callback that wakes the window loop when a Ctrl shortcut arrives.
+    /// Registers a callback that wakes the window loop when native input events arrive.
     pub fn set_ctrl_waker(wake: impl Fn() + Send + Sync + 'static) {
         let _ = CTRL_WAKER.set(Box::new(wake));
     }
 
-    /// Shows or hides the Android soft keyboard against `ShortcutProxyView`.
-    pub fn set_keyboard_open(open: bool) {
+    /// Shows or repositions the real native Android `EditText` overlay.
+    pub fn show_native_input(spec: NativeInputSpec<'_>) {
         use jni::objects::{JObject, JValue};
 
         let Some((vm, activity)) = APP.get().copied() else {
@@ -305,38 +331,144 @@ mod activity {
         };
         // SAFETY: the pointer came from the live activity given to the entry.
         let activity = unsafe { JObject::from_raw(activity as jni::sys::jobject) };
-        let _ = env.call_method(
+        let (Ok(id), Ok(text), Ok(hint)) = (
+            env.new_string(spec.id),
+            env.new_string(spec.text),
+            env.new_string(spec.hint),
+        ) else {
+            return;
+        };
+        if let Err(error) = env.call_method(
             &activity,
-            "setKeyboardOpen",
-            "(Z)V",
-            &[JValue::Bool(u8::from(open))],
-        );
+            "showNativeInput",
+            "(Ljava/lang/String;IFFFFLjava/lang/String;Ljava/lang/String;ZZIIFZ)V",
+            &[
+                JValue::Object(id.as_ref()),
+                JValue::Int(spec.rev as i32),
+                JValue::Float(spec.rect_px[0]),
+                JValue::Float(spec.rect_px[1]),
+                JValue::Float(spec.rect_px[2]),
+                JValue::Float(spec.rect_px[3]),
+                JValue::Object(text.as_ref()),
+                JValue::Object(hint.as_ref()),
+                JValue::Bool(u8::from(spec.multiline)),
+                JValue::Bool(u8::from(spec.enter_sends)),
+                JValue::Int(spec.text_argb),
+                JValue::Int(spec.hint_argb),
+                JValue::Float(spec.text_size_px),
+                JValue::Bool(u8::from(spec.request_focus)),
+            ],
+        ) {
+            clear_pending(&mut env);
+            log::debug!("could not show native input: {error}");
+        }
     }
 
-    /// Returns and clears Ctrl shortcuts queued from Android's `dispatchKeyEvent`.
-    pub fn take_ctrl_shortcuts() -> Vec<char> {
+    /// Hides the native Android `EditText` overlay and soft keyboard.
+    pub fn hide_native_input(expected_id: Option<&str>) {
+        use jni::objects::{JObject, JValue};
+
+        let Some((vm, activity)) = APP.get().copied() else {
+            return;
+        };
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw((vm as *mut jni::sys::JavaVM).cast()) })
+        else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        // SAFETY: the pointer came from the live activity given to the entry.
+        let activity = unsafe { JObject::from_raw(activity as jni::sys::jobject) };
+        let expected = match expected_id {
+            Some(id) => match env.new_string(id) {
+                Ok(s) => s.into(),
+                Err(_) => return,
+            },
+            None => JObject::null(),
+        };
+        if let Err(error) = env.call_method(
+            &activity,
+            "hideNativeInput",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(expected.as_ref())],
+        ) {
+            clear_pending(&mut env);
+            log::debug!("could not hide native input: {error}");
+        }
+    }
+
+    /// Drains queued events from the native Android `EditText` overlay.
+    pub fn take_native_input_events() -> Vec<NativeInputEvent> {
         std::mem::take(
-            &mut *CTRL_SHORTCUTS
+            &mut *NATIVE_INPUT_EVENTS
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner()),
         )
     }
 
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_rocks_zapfast_MainActivity_onCtrlShortcut(
-        _env: jni::JNIEnv,
-        _class: jni::objects::JClass,
-        key: jni::sys::jint,
-    ) {
-        if let Some(ch) = char::from_u32(key as u32) {
-            CTRL_SHORTCUTS
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push(ch);
-            if let Some(wake) = CTRL_WAKER.get() {
-                wake();
-            }
+    fn push_native_event(event: NativeInputEvent) {
+        NATIVE_INPUT_EVENTS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(event);
+        if let Some(wake) = CTRL_WAKER.get() {
+            wake();
         }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_rocks_zapfast_MainActivity_onNativeInputText(
+        mut env: jni::JNIEnv,
+        _class: jni::objects::JClass,
+        id: jni::objects::JString,
+        rev: jni::sys::jint,
+        text: jni::objects::JString,
+    ) {
+        let (Ok(id), Ok(text)) = (env.get_string(&id), env.get_string(&text)) else {
+            return;
+        };
+        let id = std::borrow::Cow::from(&*id).into_owned();
+        let text = std::borrow::Cow::from(&*text).into_owned();
+        push_native_event(NativeInputEvent::Text {
+            id,
+            rev: rev as u32,
+            text,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_rocks_zapfast_MainActivity_onNativeInputSubmit(
+        mut env: jni::JNIEnv,
+        _class: jni::objects::JClass,
+        id: jni::objects::JString,
+        rev: jni::sys::jint,
+    ) {
+        let Ok(id) = env.get_string(&id) else {
+            return;
+        };
+        let id = std::borrow::Cow::from(&*id).into_owned();
+        push_native_event(NativeInputEvent::Submit {
+            id,
+            rev: rev as u32,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_rocks_zapfast_MainActivity_onNativeInputBlur(
+        mut env: jni::JNIEnv,
+        _class: jni::objects::JClass,
+        id: jni::objects::JString,
+        rev: jni::sys::jint,
+    ) {
+        let Ok(id) = env.get_string(&id) else {
+            return;
+        };
+        let id = std::borrow::Cow::from(&*id).into_owned();
+        push_native_event(NativeInputEvent::Blur {
+            id,
+            rev: rev as u32,
+        });
     }
 
     /// Registers a native notification before Android can deliver its click.
@@ -614,7 +746,8 @@ mod activity {
 
 #[cfg(target_os = "android")]
 pub use activity::{
-    cancel_notification, clipboard_text, copy_text, open_file, pick_documents, pick_media,
-    register_notification, release_notification, set_app, set_ctrl_waker, set_keyboard_open,
-    show_notification, stop_link_service, take_ctrl_shortcuts, take_notification_opens, take_photo,
+    cancel_notification, clipboard_text, copy_text, hide_native_input, open_file, pick_documents,
+    pick_media, register_notification, release_notification, set_app, set_ctrl_waker,
+    show_native_input, show_notification, stop_link_service, take_native_input_events,
+    take_notification_opens, take_photo,
 };
