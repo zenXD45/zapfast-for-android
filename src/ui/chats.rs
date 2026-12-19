@@ -403,6 +403,7 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
 /// A button on the right of the chat list header's first row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderButton {
+    More,
     NewChat,
     NewCall,
     NewStatus,
@@ -437,18 +438,25 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
 
 /// The buttons the list header draws for what it shows: none over the
 /// new-call list or the starred messages, whose Back leads out of them.
+/// On Android, the More menu button stands in the top-right corner.
 fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
-    if app.page == Page::Communities {
-        return vec![HeaderButton::RefreshCommunities];
+    let mut buttons = if app.page == Page::Communities {
+        vec![HeaderButton::RefreshCommunities]
+    } else if app.page == Page::Updates {
+        vec![HeaderButton::NewStatus]
+    } else {
+        let calls = app.page == Page::Calls;
+        if (calls && app.new_call) || (!calls && (app.show_starred || app.show_all_unread)) {
+            Vec::new()
+        } else {
+            header_buttons(ctx, calls)
+        }
+    };
+    if cfg!(target_os = "android") {
+        // Drawn right-to-left, so index 0 is the top-right corner.
+        buttons.insert(0, HeaderButton::More);
     }
-    let calls = app.page == Page::Calls;
-    if app.page == Page::Updates {
-        return vec![HeaderButton::NewStatus];
-    }
-    if (calls && app.new_call) || (!calls && (app.show_starred || app.show_all_unread)) {
-        return Vec::new();
-    }
-    header_buttons(ctx, calls)
+    buttons
 }
 
 /// Draws `buttons` in a right-to-left layout, with the macOS shortcuts in
@@ -457,6 +465,17 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
     let palette = app.palette;
     for button in buttons {
         match button {
+            HeaderButton::More => {
+                let response = theme::icon_button(
+                    ui,
+                    Icon::Ellipsis,
+                    HEADER_ICON,
+                    palette.secondary,
+                    palette.text,
+                    crate::i18n::gettext(app.locale, "More").as_ref(),
+                );
+                super::rail::more_menu(app, &response);
+            }
             HeaderButton::NewChat => {
                 // macOS names the key with the button, as its menu does. The
                 // name is the translated "New chat" either way: no catalog
@@ -1248,6 +1267,15 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     // Positions in the account's chats: only the rows on screen are copied,
     // since a row's drawing needs the app mutably.
     let order = app.visible_chat_indices();
+    // On Android, keep an Archived row at the very top of the main chat list,
+    // matching WhatsApp's mobile layout.
+    if cfg!(target_os = "android")
+        && !app.show_archived
+        && app.chat_filter == ChatFilter::All
+        && app.archived_count() > 0
+    {
+        archived_row(app, ui);
+    }
     if order.is_empty() {
         let locale = app.locale;
         let (title, body) = if app.show_archived {
@@ -1376,6 +1404,82 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         data.insert_temp(list_offset_id(), output.state.clamped_offset().y);
         data.insert_temp(list_offset_id().with("id"), output.id);
     });
+}
+
+/// WhatsApp-style Archived row pinned above the chat list on Android.
+fn archived_row(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let count = app.archived_count();
+    let unread = app.archived_unread();
+    let label = crate::i18n::gettext(app.locale, "Archived");
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    theme::reveal_focus(&response);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
+    });
+    if ui.is_rect_visible(rect) {
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(rect, 0.0, palette.surface_hover);
+        }
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.left() + row_layout::AVATAR_CENTER, rect.center().y),
+            Vec2::splat(20.0),
+        );
+        let icon_tint = if unread > 0 {
+            palette.accent
+        } else {
+            palette.secondary
+        };
+        theme::paint_icon(ui, Icon::Archive, icon_rect, 20.0, icon_tint);
+        let text_left = rect.left() + row_layout::TEXT_LEFT;
+        let text = widgets::line(
+            ui,
+            label.as_ref(),
+            theme::semibold(row_layout::NAME_SIZE),
+            palette.text,
+            (rect.right() - text_left - 56.0).max(0.0),
+            1,
+        );
+        text.paint(
+            ui,
+            pos2(text_left, rect.center().y - text.size().y / 2.0),
+            palette.text,
+        );
+        let shown_count = if unread > 0 { unread } else { count };
+        let count_color = if unread > 0 {
+            palette.accent
+        } else {
+            palette.secondary
+        };
+        let badge = widgets::line(
+            ui,
+            &shown_count.to_string(),
+            theme::medium(12.5),
+            count_color,
+            48.0,
+            1,
+        );
+        badge.paint(
+            ui,
+            pos2(
+                rect.right() - 16.0 - badge.size().x,
+                rect.center().y - badge.size().y / 2.0,
+            ),
+            count_color,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                pos2(rect.left(), rect.bottom() - 1.0),
+                vec2(rect.width(), 1.0),
+            ),
+            0.0,
+            palette.outline,
+        );
+    }
+    if response.clicked() {
+        app.actions.push(Action::ShowArchived(true));
+    }
 }
 
 /// Whether the list scrolled by `salt` is near enough its top to follow a sent

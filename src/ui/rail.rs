@@ -311,8 +311,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
 }
 
 /// The navigation bar along the bottom of the screen on Android. Keeps the
-/// primary tabs, a More menu for secondary folders and Settings, and our own
-/// avatar (account switcher) within thumb reach.
+/// primary tabs and our own avatar (account switcher) within thumb reach;
+/// secondary folders and Settings live in the header's More menu.
 pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let panel = egui::Panel::bottom("chat-bottom-bar")
@@ -334,16 +334,14 @@ pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
             Destination::Updates,
             Destination::Communities,
         ];
-        // Four primary tabs plus More, with the account avatar at the end.
-        let slot_count = primary.len() + 1;
+        // Four primary tabs, with the account avatar at the end.
         let tabs_width = (full.width() - BOTTOM_AVATAR_SLOT).max(0.0);
-        let slot_width = tabs_width / slot_count as f32;
+        let slot_width = tabs_width / primary.len() as f32;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for destination in primary {
                 bottom_tab_button(app, ui, &palette, destination, slot_width);
             }
-            bottom_more_button(app, ui, &palette, slot_width);
             ui.allocate_ui_with_layout(
                 vec2(BOTTOM_AVATAR_SLOT, BOTTOM_HEIGHT),
                 egui::Layout::centered_and_justified(egui::Direction::TopDown),
@@ -477,10 +475,17 @@ fn bottom_tab_button(
     }
 }
 
-/// The More button in the bottom navigation bar: holds secondary folders
-/// (All unread, Starred, Archived, Locked) and Settings so every rail
-/// destination stays reachable on a phone without crowding the bar.
-fn bottom_more_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette, width: f32) {
+/// Stable id of the header More menu popup on Android.
+pub(super) fn more_menu_id() -> egui::Id {
+    egui::Id::unique("header-more-menu")
+}
+
+/// The More menu anchored to the top-right header button on Android: holds
+/// secondary folders (All unread, Starred, Archived, Locked) and Settings.
+/// `egui::Popup::menu` handles toggling on click itself — do not also call
+/// `Popup::toggle_id` or the same click would open and immediately close it.
+pub(super) fn more_menu(app: &mut App, response: &egui::Response) {
+    let palette = app.palette;
     let folders: Vec<Destination> = [
         Destination::AllUnread,
         Destination::Starred,
@@ -490,72 +495,10 @@ fn bottom_more_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette, width
     .into_iter()
     .filter(|destination| destination.offered(app))
     .collect();
-    let lit =
-        folders.iter().any(|destination| destination.lit(app)) || Destination::Settings.lit(app);
-    let badge = if Destination::AllUnread.offered(app) {
-        app.unread_chat_count_everywhere()
-    } else {
-        app.archived_unread() as u32
-    };
-    let label = gettext(app.locale, "More").into_owned();
-    let (cell, response) = ui.allocate_exact_size(vec2(width, BOTTOM_HEIGHT), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    theme::reveal_focus(&response);
-    let popup_id = egui::Id::unique("bottom-bar-more-menu");
-    let spoken = if badge > 0 {
-        format!("{label}, {badge}")
-    } else {
-        label.clone()
-    };
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, spoken.as_str())
-    });
-    if ui.is_rect_visible(cell) {
-        let hovered = response.hovered() || response.has_focus();
-        let pill =
-            Rect::from_center_size(egui::pos2(cell.center().x, cell.top() + 22.0), BOTTOM_PILL);
-        if lit {
-            ui.painter()
-                .rect_filled(pill, pill.height() / 2.0, palette.surface_active);
-        } else if hovered {
-            ui.painter()
-                .rect_filled(pill, pill.height() / 2.0, palette.surface_hover);
-        }
-        let tint = if lit || hovered {
-            palette.text
-        } else {
-            palette.secondary
-        };
-        theme::paint_icon(ui, Icon::Ellipsis, pill, ICON, tint);
-        if badge > 0 {
-            widgets::unread_indicator(
-                ui,
-                palette,
-                pill.right_top() + vec2(-2.0, 4.0),
-                badge,
-                false,
-                false,
-            );
-        }
-        let font = if lit {
-            theme::semibold(10.5)
-        } else {
-            theme::regular(10.5)
-        };
-        let text = widgets::line(ui, &label, font, tint, (width - 6.0).max(0.0), 1);
-        text.paint(
-            ui,
-            egui::pos2(cell.center().x - text.size().x / 2.0, pill.bottom() + 4.0),
-            tint,
-        );
-    }
-    if response.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popup_id);
-    }
-    egui::Popup::menu(&response)
-        .id(popup_id)
+    egui::Popup::menu(response)
+        .id(more_menu_id())
         .width(220.0)
-        .frame(widgets::menu_frame(palette))
+        .frame(widgets::menu_frame(&palette))
         .show(|ui| {
             for destination in folders {
                 let (icon, name, count) = bottom_meta(app, destination);
@@ -564,13 +507,13 @@ fn bottom_more_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette, width
                 } else {
                     name
                 };
-                if widgets::menu_item(ui, palette, Some(icon), &text) {
+                if widgets::menu_item(ui, &palette, Some(icon), &text) {
                     app.actions.extend(destination.actions(app));
                 }
             }
-            widgets::menu_separator(ui, palette);
+            widgets::menu_separator(ui, &palette);
             let (icon, name, _) = bottom_meta(app, Destination::Settings);
-            if widgets::menu_item(ui, palette, Some(icon), &name) {
+            if widgets::menu_item(ui, &palette, Some(icon), &name) {
                 app.actions.extend(Destination::Settings.actions(app));
             }
         });
@@ -906,6 +849,52 @@ mod tests {
         assert!(
             (rect.bottom() - 780.0).abs() < 1.0,
             "pinned to the bottom edge: {rect:?}"
+        );
+    }
+
+    #[test]
+    fn more_menu_opens_on_click() {
+        let (_root, mut app) = app();
+        let ctx = egui::Context::default();
+        let mut step = |events: Vec<egui::Event>| -> Rect {
+            let mut button_rect = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 780.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = theme::icon_button(
+                        ui,
+                        Icon::Ellipsis,
+                        18.0,
+                        app.palette.secondary,
+                        app.palette.text,
+                        "More",
+                    );
+                    button_rect = response.rect;
+                    more_menu(&mut app, &response);
+                },
+            );
+            output.textures_delta.clear();
+            button_rect
+        };
+        let button_rect = step(Vec::new());
+        assert!(!egui::Popup::is_id_open(&ctx, more_menu_id()));
+        let center = button_rect.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        step(vec![egui::Event::PointerMoved(center), click(true)]);
+        step(vec![click(false)]);
+        step(Vec::new());
+        assert!(
+            egui::Popup::is_id_open(&ctx, more_menu_id()),
+            "clicking More must open the popup menu"
         );
     }
 }
