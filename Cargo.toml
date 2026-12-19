@@ -90,10 +90,16 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # that #1836 made fail closed: a stale stored primary identity is recovered
 # (#1864, #1866, #1868), kept across PN/LID migration (#1869), and an
 # unverifiable companion message asks for a retry instead of being dropped
-# (#1870, #1880, #1883); ZapFast #1052. Back to crates.io once released. `voip` is the call stack:
-# signaling, the sans-IO media engine with MLOW and libopus codecs, and the
-# native UDP relay transport.
-whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "719f29498124acaede51c555c8f1c7a1c423fb3d", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "voip"] }
+# (#1870, #1880, #1883); ZapFast #1052. Since 0.8.0 it decodes MLow's low-rate
+# frames (#2067), holds the peer's last video rotation (#2161), keeps pictures
+# the depacketizer was splitting or dropping (#2162), and leaves a Bot
+# placeholder for a bot reply it cannot open (#2163). Timestamps are its own
+# `Timestamp` instead of chrono (#1926), and protobuf encoding is
+# `waproto::protobuf` instead of Buffa (#2122). Without default features the
+# TLS adapters need `ring` named. Back to crates.io once released. `voip` is
+# the call stack: signaling, the sans-IO media engine with MLOW and libopus
+# codecs, and the native UDP relay transport.
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "voip", "ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
 # Queue between the call's audio streams and the engine.
 async-channel = "2.5"
@@ -188,60 +194,60 @@ libwebp-sys2 = { version = "0.2", features = ["1_2"] }
 # and faces for Tai Le, Limbu and other scripts (#1159), and the activation
 # token sent with a notification click (#1072).
 # Bundled gettext catalogs: lookups and system language detection.
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # The icons! table, a loader that survives reduce_texture_memory, and the Lucide
 # icons shared with Spotifast.
-fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # The platform's interface font (Inter where there is none), and installed
 # fonts for other scripts.
-fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Colour emoji in the platform's own style, with the bundled Noto behind
 # them, drawn off the interface thread.
-fastframe-emoji = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-emoji = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Follows the desktop's hinting and glyph coverage, live through the portal.
-fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0", features = ["watch"] }
+fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["watch"] }
 # Palette files, the shared presets, and following Omarchy's theme live.
-fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Logs to stderr and a per-run file, and records panics without their payload.
-fastframe-log = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-log = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # The tray item: StatusNotifier on Linux, tray-icon on Windows and macOS.
-fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Keeps ZapFast running without a window, remembers its geometry, recovers it
 # off screen, and brings it forward on niri.
-fastframe-shell = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-shell = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Window chrome: centres the macOS traffic lights on ZapFast's own header and
 # lets its headers move the window.
-fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # One running copy per user: the lock, and the channel a second launch uses.
-fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # The wheel step, and on Linux touchpad scale, glide and axis lock.
-fastframe-scroll = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-scroll = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # The desktop entry name (Flatpak-aware), the GNOME check, and GNOME's clock
 # format through the desktop portal.
-fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Process-wide Dock icon and unread badge, plus the Windows taskbar overlay.
-fastframe-dock = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-dock = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Starting in the tray at login: XDG autostart or the background portal,
 # SMAppService with the bundled agent, the Windows Run key.
-fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # One native notification API for delivery, permissions, clicks and withdrawal.
-fastframe-notifications = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-notifications = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Sleep and wake as the system reports them, so the link reconnects after a
 # wake (Linux and Windows).
-fastframe-power = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-power = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Saves that are never half written: settings and the chosen wallpaper.
-fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Every sound and recording: one device stream that idles while nothing plays,
 # follows the default device and reopens after failures. On Linux it plays to
 # PipeWire or PulseAudio itself, so Linux builds need libpipewire's headers and
 # clang.
-fastframe-audio = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-audio = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Self-update from GitHub releases with signed checksums, a helper and rollback.
-fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0", features = ["reqwest"] }
+fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["reqwest"] }
 # The painters fastframe-ui's components draw with, taken from ZapFast's own
 # (Apple's Messages balloon, raised surfaces, where capitals centre), and the
 # pacing of decorative animations while a screen reader is attached.
-fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
+fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 
 # AccessKit's screen reader support is desktop only: eframe offers it on
 # Android only through the game-activity backend, which ZapFast does not use.
@@ -280,18 +286,21 @@ jni = "0.21"
 # edges (emilk/egui#8990), and text at a new size no longer re-analyses an
 # auto-hinted font (emilk/egui#8911, merged after 0.38.0). Accessibility
 # bookkeeping is skipped while AccessKit is off (emilk/egui#9014), and a scroll
-# target shows on the frame it lands (emilk/egui#9015). Every egui crate
+# target shows on the frame it lands (emilk/egui#9015). A text field no
+# longer clips marks and descenders that reach past its row (crmne/egui#11,
+# emilk/egui#8812), and a long unbroken run no longer lays out in quadratic
+# time (crmne/egui#8). Every egui crate
 # comes from the same revision so they share one emath and epaint. Drop this once egui releases them all.
-ecolor = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-eframe = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-egui = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-egui-wgpu = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-egui-winit = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-egui_extras = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-egui_glow = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-emath = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-epaint = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
-epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "f10a3930533697a5eabac28981bf559acd6e1f4a" }
+ecolor = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+eframe = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+egui = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+egui-wgpu = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+egui-winit = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+egui_extras = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+egui_glow = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+emath = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+epaint = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
 # crmne/winit apps-0.30, shared with the same apps: winit 0.30.13 plus Wayland
 # `Occluded` for the xdg-shell suspended state with commits on the app's behalf
 # while it isn't presenting (rust-windowing/winit#4709, #4710), macOS Quit
@@ -359,8 +368,8 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-avf
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }
-# Locale calls, and the taskbar's light or dark style.
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry"] }
+# Locale and keyboard layout calls, and the taskbar's light or dark style.
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse"] }
 # Accesses the native window handle for the Messages theme's Mica backdrop.
 raw-window-handle = "0.6"
 # The camera for video calls, through Media Foundation.
@@ -415,4 +424,4 @@ opt-level = 2
 [build-dependencies]
 # Compiles the PO catalogs to Rust, leaving out unfinished entries. Ordinary
 # builds do not need gettext tools.
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0", features = ["build"] }
+fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["build"] }

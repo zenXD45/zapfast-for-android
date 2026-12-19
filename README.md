@@ -72,24 +72,33 @@ device.
 | **Your history** | Keep your chats in an encrypted archive on this device, fetch older messages from your phone as you scroll, and export locally saved chat history as text or a ZIP with downloaded attachments. |
 | **Several numbers** | Link more than one WhatsApp number and switch between them in one window. |
 | **Desktop controls** | Use keyboard shortcuts, select and copy text across messages, and stay linked in the tray with notifications. |
-| **Android controls** | Use the top-left Back button, swipe to reply, pick gallery photos and videos with Android's Photo Picker, and receive native message notifications. |
+| **Android controls** | Navigate from a bottom bar (`Chats`, `Calls`, `Updates`, `Communities`, account switcher), access `Archived` right above your chats, open `Settings` and secondary folders from the top-right `More` menu, use the top-left Back button, swipe right on a message with a sliding animation to reply, pick gallery photos and videos with Android's Photo Picker, stay connected during phone-number pairing, and receive native message notifications. |
 | **Themes** | Choose light, dark, system appearance, or custom colours. On Omarchy, follow your desktop theme. |
-| **Privacy** | Hide locked chats behind a code, or the whole window behind an app lock. Nothing goes to a server of ours. |
+| **Privacy** | Hide locked chats behind a code, or the whole window behind an app lock. Android hides desktop-only settings (window chrome, tray/login/updater, folder pickers, zoom, and keyboard shortcuts). Nothing goes to a server of ours. |
 
 ## Install
 
+On Linux and macOS, run:
+
+```sh
+curl -fsSL https://zapfast.rocks/install | sh
+```
+
+On Linux it adds Plenty's signed package repository and installs ZapFast,
+so it updates with your system; on a Mac it uses Homebrew.
+
 | Platform | Installation |
 |---|---|
-| **macOS** | `brew install --cask crmne/tap/zapfast`, or [download the Mac app](https://zapfast.rocks/download/#macos). |
-| **Arch Linux** | `yay -S zapfast-bin` |
-| **Windows** | Choose your build on the [Download page](https://zapfast.rocks/download/#windows). |
 | **Android** | [Download the arm64 APK](https://github.com/zenXD45/zapfast-for-android/releases/latest) for Android 8.0 or newer. Allow installs from this source, open the APK, then link it as a linked device. |
-| **Other Linux** | Find Nix, AppImage, and other options on the [Download page](https://zapfast.rocks/download/#linux). |
+| **Windows** | Run the installer from the [Download page](https://zapfast.rocks/download/#windows). |
+| **Other Linux / macOS** | See [every other way to install](https://zapfast.rocks/download/#if-the-installer-doesnt-work) on the Download page. |
 | **From source** | Follow [Getting started](https://zapfast.rocks/getting-started/) for dependencies and commands. |
 
 The Android APK is built from `android/` with
-[`android/build.sh`](android/build.sh). Set `ANDROID_HOME` and `JAVA_HOME`,
-then run the script; without a release keystore it signs a debug APK.
+[`android/build.sh`](android/build.sh). Set `ANDROID_HOME`, `ANDROID_NDK_HOME`,
+`JAVA_HOME`, and the NDK LLVM toolchain variables (see
+[`.github/workflows/upstream.yml`](.github/workflows/upstream.yml)), then run
+the script; without a release keystore it signs a debug APK.
 
 ## Link your phone
 
