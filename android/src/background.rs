@@ -106,12 +106,19 @@ use fastframe_shell::Resident;
 
 /// Whether a link state wants the background work. A fresh placeholder is
 /// `Starting` until the roster loads, and a reconnect is `Disconnected`, so
-/// both count; an account waiting for pairing or logged out does not.
+/// both count; an active phone-number pairing counts too, because on one
+/// phone the user has to leave ZapFast to enter the code in WhatsApp. An
+/// idle QR screen or logged-out account does not.
 pub fn wanted_status(link: &zapfast::backend::LinkStatus) -> bool {
-    !matches!(
-        link,
-        zapfast::backend::LinkStatus::Unlinked { .. } | zapfast::backend::LinkStatus::LoggedOut
-    )
+    match link {
+        zapfast::backend::LinkStatus::Unlinked {
+            pair_code,
+            pairing_phone,
+            ..
+        } => pair_code.is_some() || pairing_phone.is_some(),
+        zapfast::backend::LinkStatus::LoggedOut => false,
+        _ => true,
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -131,14 +138,27 @@ fn lock_app(app: &Mutex<zapfast::app::App>) -> std::sync::MutexGuard<'_, zapfast
     app.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// At least one account wants notifications, so the background work is worth
-/// anything. Deliberately not "is connected now": a reconnect must not tear
-/// the service down. An account that was never linked, or that was unlinked,
-/// does not want it.
+/// At least one account wants notifications, or is actively linking by phone
+/// number (switching to WhatsApp to enter the code would otherwise let
+/// Android cut the network mid-handshake). Deliberately not "is connected
+/// now": a reconnect must not tear the service down.
 #[cfg(target_os = "android")]
 pub fn wanted(app: &zapfast::app::App) -> bool {
     app.accounts.iter().any(|account| {
-        account.settings.notifications && account.is_linked() && wanted_status(&account.link)
+        let pairing = matches!(
+            &account.link,
+            zapfast::backend::LinkStatus::Unlinked {
+                pair_code: Some(_),
+                ..
+            } | zapfast::backend::LinkStatus::Unlinked {
+                pairing_phone: Some(_),
+                ..
+            }
+        );
+        pairing
+            || (account.settings.notifications
+                && account.is_linked()
+                && wanted_status(&account.link))
     })
 }
 
@@ -381,5 +401,17 @@ mod tests {
             pairing_phone: None,
         }));
         assert!(!wanted_status(&LinkStatus::LoggedOut));
+        // An active phone-number pairing keeps the link alive while the user
+        // switches to WhatsApp to type the code.
+        assert!(wanted_status(&LinkStatus::Unlinked {
+            qr: None,
+            pair_code: Some("1234-5678".into()),
+            pairing_phone: Some("+15550000000".into()),
+        }));
+        assert!(wanted_status(&LinkStatus::Unlinked {
+            qr: None,
+            pair_code: None,
+            pairing_phone: Some("+15550000000".into()),
+        }));
     }
 }
