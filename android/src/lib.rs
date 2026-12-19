@@ -121,6 +121,49 @@ fn safe_area(edges: (i32, i32, i32, i32), pixels_per_point: f32) -> egui::SafeAr
     })
 }
 
+/// Maps a Ctrl shortcut queued by `MainActivity.dispatchKeyEvent` into the
+/// corresponding `egui::Event`. winit's Android backend never emits
+/// `ModifiersChanged`, so without this interception Ctrl+A/C/V/X/Z/Y arrive as
+/// plain text letters instead of editing shortcuts.
+#[cfg(any(target_os = "android", test))]
+fn ctrl_shortcut_event(
+    key: char,
+    clipboard: impl FnOnce() -> Option<String>,
+) -> Option<egui::Event> {
+    let cmd = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    match key {
+        'a' => Some(egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            pressed: true,
+            repeat: false,
+            modifiers: cmd,
+        }),
+        'c' => Some(egui::Event::Copy),
+        'x' => Some(egui::Event::Cut),
+        'v' => clipboard().map(egui::Event::Paste),
+        'z' => Some(egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: Some(egui::Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: cmd,
+        }),
+        'y' => Some(egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: Some(egui::Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers { shift: true, ..cmd },
+        }),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "android")]
 impl eframe::App for Window {
     /// egui-winit reports the safe area on iOS only; on Android the app pads
@@ -144,6 +187,11 @@ impl eframe::App for Window {
             self.insets.unwrap_or((0, 0, 0, 0)),
             ctx.pixels_per_point(),
         ));
+        for key in zapfast::android::take_ctrl_shortcuts() {
+            if let Some(event) = ctrl_shortcut_event(key, zapfast::android::clipboard_text) {
+                input.events.push(event);
+            }
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -191,6 +239,20 @@ impl eframe::App for Window {
         let mut root = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let mut app = self.app.lock().unwrap_or_else(|p| p.into_inner());
         app.frame_ui(&mut root);
+        // egui-winit on Android does not forward Copy/Cut output to Android's
+        // ClipboardManager, so mirror CopyText commands there directly.
+        let copied: Vec<String> = ui.ctx().output(|out| {
+            out.commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        if let Some(last) = copied.last() {
+            let _ = zapfast::android::copy_text(last);
+        }
         // A phone opens a chat with the keyboard down; it comes back when the
         // field is tapped. Dropping focus hides it, and nothing else did.
         let chat = app.open_chat.clone();
@@ -313,7 +375,53 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_area;
+    use super::{ctrl_shortcut_event, safe_area};
+
+    #[test]
+    fn ctrl_shortcuts_map_to_egui_editing_events() {
+        let none = || None;
+        assert!(matches!(
+            ctrl_shortcut_event('a', none),
+            Some(egui::Event::Key {
+                key: egui::Key::A,
+                pressed: true,
+                modifiers,
+                ..
+            }) if modifiers.ctrl && modifiers.command
+        ));
+        assert!(matches!(
+            ctrl_shortcut_event('c', none),
+            Some(egui::Event::Copy)
+        ));
+        assert!(matches!(
+            ctrl_shortcut_event('x', none),
+            Some(egui::Event::Cut)
+        ));
+        assert!(matches!(
+            ctrl_shortcut_event('v', || Some("hello".into())),
+            Some(egui::Event::Paste(text)) if text == "hello"
+        ));
+        assert!(ctrl_shortcut_event('v', none).is_none());
+        assert!(matches!(
+            ctrl_shortcut_event('z', none),
+            Some(egui::Event::Key {
+                key: egui::Key::Z,
+                pressed: true,
+                modifiers,
+                ..
+            }) if modifiers.ctrl && modifiers.command && !modifiers.shift
+        ));
+        assert!(matches!(
+            ctrl_shortcut_event('y', none),
+            Some(egui::Event::Key {
+                key: egui::Key::Z,
+                pressed: true,
+                modifiers,
+                ..
+            }) if modifiers.ctrl && modifiers.command && modifiers.shift
+        ));
+        assert!(ctrl_shortcut_event('q', none).is_none());
+    }
 
     #[test]
     fn the_status_and_navigation_bars_are_padding_in_points() {

@@ -34,6 +34,8 @@ mod activity {
     /// The files the Java side has copied, once a picker answers.
     static PICKED: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
     static PICKED_READY: Condvar = Condvar::new();
+    /// Ctrl shortcuts intercepted by `MainActivity.dispatchKeyEvent`.
+    static CTRL_SHORTCUTS: Mutex<Vec<char>> = Mutex::new(Vec::new());
 
     /// Live native notifications, keyed by the id in their PendingIntent.
     struct Delivery {
@@ -278,6 +280,29 @@ mod activity {
         let string = jni::objects::JString::from(value);
         let text = env.get_string(&string).ok()?;
         Some(std::borrow::Cow::from(&*text).into_owned())
+    }
+
+    /// Returns and clears Ctrl shortcuts queued from Android's `dispatchKeyEvent`.
+    pub fn take_ctrl_shortcuts() -> Vec<char> {
+        std::mem::take(
+            &mut *CTRL_SHORTCUTS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_rocks_zapfast_MainActivity_onCtrlShortcut(
+        _env: jni::JNIEnv,
+        _class: jni::objects::JClass,
+        key: jni::sys::jint,
+    ) {
+        if let Some(ch) = char::from_u32(key as u32) {
+            CTRL_SHORTCUTS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(ch);
+        }
     }
 
     /// Registers a native notification before Android can deliver its click.
@@ -557,5 +582,5 @@ mod activity {
 pub use activity::{
     cancel_notification, clipboard_text, copy_text, open_file, pick_documents, pick_media,
     register_notification, release_notification, set_app, show_notification, stop_link_service,
-    take_notification_opens, take_photo,
+    take_ctrl_shortcuts, take_notification_opens, take_photo,
 };

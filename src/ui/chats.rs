@@ -66,6 +66,9 @@ pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
 /// What the list pane holds under its header: the chats, or on the Calls
 /// tab the call history or the new-call list.
 fn body(app: &mut App, ui: &mut egui::Ui) {
+    if cfg!(target_os = "android") && matches!(app.page, Page::Updates | Page::Communities) {
+        updates_communities_tabs(app, ui);
+    }
     if app.page == Page::Calls {
         super::calls::list(app, ui);
     } else if app.page == Page::Updates {
@@ -75,6 +78,59 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
     } else {
         list(app, ui);
     }
+}
+
+/// Compact switcher letting the combined Android Updates tab jump directly
+/// between Updates and Communities.
+fn updates_communities_tabs(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let communities_unread = app
+        .communities
+        .iter()
+        .map(|c| app.community_unread(c))
+        .sum::<usize>();
+    let communities_label = if communities_unread > 0 {
+        format!(
+            "{} ({communities_unread})",
+            crate::i18n::gettext(app.locale, "Communities")
+        )
+    } else {
+        crate::i18n::gettext(app.locale, "Communities").into_owned()
+    };
+    Frame::new()
+        .inner_margin(Margin {
+            left: 14,
+            right: 14,
+            top: 4,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if theme::pill_button(
+                    ui,
+                    &palette,
+                    crate::i18n::gettext(app.locale, "Updates").as_ref(),
+                    app.page == Page::Updates,
+                )
+                .clicked()
+                    && app.page != Page::Updates
+                {
+                    app.actions.push(Action::Open(Page::Updates));
+                }
+                if theme::pill_button(
+                    ui,
+                    &palette,
+                    &communities_label,
+                    app.page == Page::Communities,
+                )
+                .clicked()
+                    && app.page != Page::Communities
+                {
+                    app.actions.push(Action::Open(Page::Communities));
+                }
+            });
+        });
 }
 
 /// Walks matching chats while the global search field keeps keyboard focus.

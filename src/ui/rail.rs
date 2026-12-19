@@ -357,9 +357,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     }
 }
 
-/// The navigation bar along the bottom of the screen on Android. Keeps the
-/// primary tabs and our own avatar (account switcher) within thumb reach;
-/// secondary folders and Settings live in the header's More menu.
+/// The navigation bar along the bottom of the screen on Android:
+/// Chats, Groups, combined Updates/Communities, Calls, and our own avatar
+/// (account switcher) at the right corner. Secondary folders and Settings
+/// live in the header's top-right More menu.
 pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let panel = egui::Panel::bottom("chat-bottom-bar")
@@ -375,19 +376,19 @@ pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
             0.0,
             palette.outline,
         );
-        let primary = [
-            Destination::Chats,
-            Destination::Calls,
-            Destination::Updates,
-            Destination::Communities,
+        let tabs = [
+            BottomTab::Chats,
+            BottomTab::Groups,
+            BottomTab::Updates,
+            BottomTab::Calls,
         ];
-        // Four primary tabs, with the account avatar at the end.
+        // Four tabs with Calls directly left of the account avatar at the right corner.
         let tabs_width = (full.width() - BOTTOM_AVATAR_SLOT).max(0.0);
-        let slot_width = tabs_width / primary.len() as f32;
+        let slot_width = tabs_width / tabs.len() as f32;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for destination in primary {
-                bottom_tab_button(app, ui, &palette, destination, slot_width);
+            for tab in tabs {
+                bottom_tab_button(app, ui, &palette, tab, slot_width);
             }
             ui.allocate_ui_with_layout(
                 vec2(BOTTOM_AVATAR_SLOT, BOTTOM_HEIGHT),
@@ -400,6 +401,85 @@ pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
     });
     let rect = response.response.rect;
     ui.ctx().data_mut(|data| data.insert_temp(rect_id(), rect));
+}
+
+/// Tabs shown in the Android bottom navigation bar, in left-to-right order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BottomTab {
+    Chats,
+    Groups,
+    /// Combines Updates and Communities behind one tab on Android.
+    Updates,
+    Calls,
+}
+
+impl BottomTab {
+    fn lit(self, app: &App) -> bool {
+        match self {
+            Self::Chats => {
+                Destination::Chats.lit(app) && app.chat_filter != crate::model::ChatFilter::Groups
+            }
+            Self::Groups => {
+                Destination::Chats.lit(app) && app.chat_filter == crate::model::ChatFilter::Groups
+            }
+            Self::Updates => matches!(app.page, Page::Updates | Page::Communities),
+            Self::Calls => Destination::Calls.lit(app),
+        }
+    }
+
+    fn meta(self, app: &App) -> (Icon, String, u32) {
+        match self {
+            Self::Chats => (
+                Icon::MessageCircle,
+                gettext(app.locale, "Chats").into_owned(),
+                0,
+            ),
+            Self::Groups => (Icon::Users, gettext(app.locale, "Groups").into_owned(), 0),
+            Self::Updates => {
+                let badge = app
+                    .communities
+                    .iter()
+                    .map(|c| app.community_unread(c))
+                    .sum::<usize>() as u32;
+                (
+                    Icon::CircleDashed,
+                    gettext(app.locale, "Updates").into_owned(),
+                    badge,
+                )
+            }
+            Self::Calls => (Icon::Phone, gettext(app.locale, "Calls").into_owned(), 0),
+        }
+    }
+
+    fn actions(self, app: &App) -> Vec<Action> {
+        match self {
+            Self::Chats => {
+                let mut actions = Destination::Chats.actions(app);
+                if app.chat_filter == crate::model::ChatFilter::Groups {
+                    actions.push(Action::SetChatFilter(crate::model::ChatFilter::All));
+                }
+                actions
+            }
+            Self::Groups => {
+                let mut actions = Destination::Chats.actions(app);
+                if app.chat_filter != crate::model::ChatFilter::Groups {
+                    actions.push(Action::SetChatFilter(crate::model::ChatFilter::Groups));
+                }
+                actions
+            }
+            Self::Updates => {
+                let mut actions = Vec::new();
+                if app.show_all_unread {
+                    actions.push(Action::ShowAllUnread(false));
+                }
+                if !matches!(app.page, Page::Updates | Page::Communities) {
+                    actions.push(Action::Open(Page::Updates));
+                }
+                actions
+            }
+            Self::Calls => Destination::Calls.actions(app),
+        }
+    }
 }
 
 /// Short icon-and-label metadata for a destination in the bottom bar.
@@ -452,16 +532,16 @@ fn bottom_meta(app: &App, destination: Destination) -> (Icon, String, u32) {
     }
 }
 
-/// One primary destination in the bottom navigation bar.
+/// One tab in the bottom navigation bar.
 fn bottom_tab_button(
     app: &mut App,
     ui: &mut egui::Ui,
     palette: &Palette,
-    destination: Destination,
+    tab: BottomTab,
     width: f32,
 ) {
-    let lit = destination.lit(app);
-    let (icon, label, badge) = bottom_meta(app, destination);
+    let lit = tab.lit(app);
+    let (icon, label, badge) = tab.meta(app);
     let (cell, response) = ui.allocate_exact_size(vec2(width, BOTTOM_HEIGHT), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     theme::reveal_focus(&response);
@@ -518,7 +598,7 @@ fn bottom_tab_button(
         );
     }
     if response.clicked() {
-        app.actions.extend(destination.actions(app));
+        app.actions.extend(tab.actions(app));
     }
 }
 
@@ -958,5 +1038,40 @@ mod tests {
             egui::Popup::is_id_open(&ctx, more_menu_id()),
             "clicking More must open the popup menu"
         );
+    }
+
+    #[test]
+    fn bottom_tabs_separate_groups_and_combine_updates_and_communities() {
+        let (_root, mut app) = app();
+        let lit = |app: &App| {
+            [
+                BottomTab::Chats,
+                BottomTab::Groups,
+                BottomTab::Updates,
+                BottomTab::Calls,
+            ]
+            .into_iter()
+            .filter(|tab| tab.lit(app))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(lit(&app), [BottomTab::Chats]);
+        assert!(matches!(
+            BottomTab::Groups.actions(&app).as_slice(),
+            [Action::SetChatFilter(crate::model::ChatFilter::Groups)]
+        ));
+        app.chat_filter = crate::model::ChatFilter::Groups;
+        assert_eq!(lit(&app), [BottomTab::Groups]);
+        assert!(matches!(
+            BottomTab::Chats.actions(&app).as_slice(),
+            [Action::SetChatFilter(crate::model::ChatFilter::All)]
+        ));
+        app.page = Page::Updates;
+        assert_eq!(lit(&app), [BottomTab::Updates]);
+        assert!(BottomTab::Updates.actions(&app).is_empty());
+        app.page = Page::Communities;
+        assert_eq!(lit(&app), [BottomTab::Updates]);
+        assert!(BottomTab::Updates.actions(&app).is_empty());
+        app.page = Page::Calls;
+        assert_eq!(lit(&app), [BottomTab::Calls]);
     }
 }
