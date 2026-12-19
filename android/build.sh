@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds the release APK, with the activity's Java dexed into it.
+# Builds the APK, with the activity's Java dexed into it.
+# Pass `--dev` for a fast incremental build (dependencies remain opt-level 2;
+# the app crate compiles incrementally instead of single-CGU thin LTO).
 #
 # cargo-apk writes the manifest and the native library but packages no Java,
 # so the activity here needs this one extra step. Set ANDROID_HOME and
@@ -7,6 +9,16 @@
 # with its password in ~/.android/zapfast-release-password.txt; without one
 # they fall back to the local debug key.
 set -euo pipefail
+dev=false
+if [[ "${1:-}" == "--dev" ]]; then
+    dev=true
+fi
+profile=release
+cargo_flags=(--release)
+if $dev; then
+    profile=debug
+    cargo_flags=()
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 : "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
 : "${JAVA_HOME:?set JAVA_HOME to a JDK}"
@@ -38,7 +50,7 @@ elif [[ -z "${CARGO_APK_RELEASE_KEYSTORE:-}" ]]; then
 fi
 export CARGO_APK_RELEASE_KEYSTORE="$key"
 export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$password"
-(cd "$here" && cargo apk build --release --lib)
+(cd "$here" && cargo apk build "${cargo_flags[@]}" --lib)
 
 # cargo-apk cannot declare an application provider, and opening a received
 # file needs one: the file lives in the app's private folder, which the app
@@ -46,7 +58,7 @@ export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$password"
 # manifest cargo-apk wrote, then package the APK again around it. The app also
 # keeps the WhatsApp session store, its settings and its archive, none of
 # which may leave the device through Android's backup or transfer.
-manifest="$here/../target/release/apk/AndroidManifest.xml"
+manifest="$here/../target/$profile/apk/AndroidManifest.xml"
 python3 - "$manifest" <<'PY'
 import sys
 path = sys.argv[1]
@@ -87,10 +99,10 @@ PY
 
 "$build_tools/aapt" package -f -F "$work/base.apk" \
     -M "$manifest" -I "$platform/android.jar" -S "$here/res"
-(cd "$here/../target/release/apk" && find lib -type f -name '*.so' -print0 |
+(cd "$here/../target/$profile/apk" && find lib -type f -name '*.so' -print0 |
     xargs -0 "$build_tools/aapt" add "$work/base.apk")
 
-apk="$here/../target/release/apk/zapfast-android.apk"
+apk="$here/../target/$profile/apk/zapfast-android.apk"
 cp "$work/base.apk" "$work/unsigned.apk"
 (cd "$work" && python3 -c '
 import sys, zipfile
