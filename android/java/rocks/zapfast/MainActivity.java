@@ -19,7 +19,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import java.io.File;
@@ -67,6 +73,101 @@ public class MainActivity extends NativeActivity {
 
     /** Tracks Ctrl when a soft keyboard sends Ctrl down/up as separate KeyEvents. */
     private boolean ctrlHeld;
+
+    /**
+     * Transparent focusable view that supplies an InputConnection so soft
+     * keyboards (such as FUTO Keyboard) deliver Ctrl+A/C/V/X/Z/Y through Java
+     * before NativeActivity's AInputQueue hands them to winit as plain letters.
+     */
+    private ShortcutProxyView shortcutProxy;
+
+    private final class ShortcutProxyView extends View {
+        ShortcutProxyView() {
+            super(MainActivity.this);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+            setClickable(false);
+            setLongClickable(false);
+            setAlpha(0f);
+        }
+
+        @Override
+        public boolean onCheckIsTextEditor() {
+            return true;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            outAttrs.inputType = EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            return new BaseInputConnection(this, false) {
+                @Override
+                public boolean sendKeyEvent(KeyEvent event) {
+                    if (handleCtrlShortcut(event)) {
+                        return true;
+                    }
+                    return super.sendKeyEvent(event);
+                }
+
+                @Override
+                public boolean performContextMenuAction(int id) {
+                    int mapped = 0;
+                    if (id == android.R.id.selectAll) {
+                        mapped = 'a';
+                    } else if (id == android.R.id.copy) {
+                        mapped = 'c';
+                    } else if (id == android.R.id.paste) {
+                        mapped = 'v';
+                    } else if (id == android.R.id.cut) {
+                        mapped = 'x';
+                    } else if (id == android.R.id.undo) {
+                        mapped = 'z';
+                    } else if (id == android.R.id.redo) {
+                        mapped = 'y';
+                    }
+                    if (mapped != 0) {
+                        onCtrlShortcut(mapped);
+                        return true;
+                    }
+                    return super.performContextMenuAction(id);
+                }
+            };
+        }
+    }
+
+    private boolean handleCtrlShortcut(KeyEvent event) {
+        int action = event.getAction();
+        int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_CTRL_LEFT || code == KeyEvent.KEYCODE_CTRL_RIGHT) {
+            ctrlHeld = action == KeyEvent.ACTION_DOWN;
+            return false;
+        }
+        boolean ctrl = event.isCtrlPressed() || ctrlHeld;
+        if (!ctrl) {
+            return false;
+        }
+        int mapped = 0;
+        if (code == KeyEvent.KEYCODE_A) {
+            mapped = 'a';
+        } else if (code == KeyEvent.KEYCODE_C) {
+            mapped = 'c';
+        } else if (code == KeyEvent.KEYCODE_V) {
+            mapped = 'v';
+        } else if (code == KeyEvent.KEYCODE_X) {
+            mapped = 'x';
+        } else if (code == KeyEvent.KEYCODE_Z) {
+            mapped = event.isShiftPressed() ? 'y' : 'z';
+        } else if (code == KeyEvent.KEYCODE_Y) {
+            mapped = 'y';
+        }
+        if (mapped == 0) {
+            return false;
+        }
+        if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            onCtrlShortcut(mapped);
+        }
+        return true;
+    }
 
     /** Called once the chosen files are copied, on a worker thread. */
     public static native void onPicked(String[] paths);
@@ -118,6 +219,12 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        shortcutProxy = new ShortcutProxyView();
+        addContentView(
+            shortcutProxy,
+            new FrameLayout.LayoutParams(
+                1, 1, Gravity.TOP | Gravity.START));
+        shortcutProxy.requestFocus();
         createNotificationChannels();
         ArrayList<String> permissions = new ArrayList<>();
         // A voice message needs the microphone, which Android grants at
@@ -143,6 +250,9 @@ public class MainActivity extends NativeActivity {
         foreground();
         LinkService.stop(this);
         super.onResume();
+        if (shortcutProxy != null) {
+            shortcutProxy.requestFocus();
+        }
     }
 
     @Override
@@ -163,40 +273,16 @@ public class MainActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         if (!hasFocus) {
             ctrlHeld = false;
+        } else if (shortcutProxy != null) {
+            shortcutProxy.requestFocus();
         }
         super.onWindowFocusChanged(hasFocus);
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        int action = event.getAction();
-        int code = event.getKeyCode();
-        if (code == KeyEvent.KEYCODE_CTRL_LEFT || code == KeyEvent.KEYCODE_CTRL_RIGHT) {
-            ctrlHeld = action == KeyEvent.ACTION_DOWN;
-            return super.dispatchKeyEvent(event);
-        }
-        boolean ctrl = event.isCtrlPressed() || ctrlHeld;
-        if (ctrl) {
-            int mapped = 0;
-            if (code == KeyEvent.KEYCODE_A) {
-                mapped = 'a';
-            } else if (code == KeyEvent.KEYCODE_C) {
-                mapped = 'c';
-            } else if (code == KeyEvent.KEYCODE_V) {
-                mapped = 'v';
-            } else if (code == KeyEvent.KEYCODE_X) {
-                mapped = 'x';
-            } else if (code == KeyEvent.KEYCODE_Z) {
-                mapped = event.isShiftPressed() ? 'y' : 'z';
-            } else if (code == KeyEvent.KEYCODE_Y) {
-                mapped = 'y';
-            }
-            if (mapped != 0) {
-                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    onCtrlShortcut(mapped);
-                }
-                return true;
-            }
+        if (handleCtrlShortcut(event)) {
+            return true;
         }
         return super.dispatchKeyEvent(event);
     }

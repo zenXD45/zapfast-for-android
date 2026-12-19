@@ -103,6 +103,8 @@ enum Control {
     Toggle(fn(&mut Settings) -> &mut bool),
     /// A switch bound to the active WhatsApp account.
     AccountToggle(fn(&mut crate::settings::AccountSettings) -> &mut bool),
+    /// A row with a compact right-hand control (switch or short pill button).
+    CompactRow(Draw, f32),
     /// Something that lays itself out, like the account card.
     Block(Draw),
 }
@@ -133,6 +135,22 @@ impl Section {
             keywords: Vec::new(),
         };
         self.entries.push((row, Control::Row(Box::new(control))));
+    }
+
+    fn compact_row(
+        &mut self,
+        title: impl Into<Text>,
+        description: impl Into<Text>,
+        reserve: f32,
+        control: impl FnOnce(&mut egui::Ui, &mut App) + 'static,
+    ) {
+        let row = Row {
+            title: title.into(),
+            description: description.into(),
+            keywords: Vec::new(),
+        };
+        self.entries
+            .push((row, Control::CompactRow(Box::new(control), reserve)));
     }
 
     fn toggle(
@@ -204,6 +222,14 @@ impl Section {
                     Control::AccountToggle(field) => {
                         account_toggle(ui, app, &row.title.shown, &row.description.shown, field);
                     }
+                    Control::CompactRow(control, reserve) => widgets::setting_compact_row(
+                        ui,
+                        &palette,
+                        &row.title.shown,
+                        &row.description.shown,
+                        reserve,
+                        |ui| control(ui, app),
+                    ),
                     Control::Block(draw) => draw(ui, app),
                 }
             }
@@ -220,7 +246,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // it reaches the top-right corner, or above it when the window is narrow.
     // Measured where the row stands unscrolled, so scrolling moves it away.
     let page = ui.max_rect();
-    let column_width = (page.width() - 2.0 * SIDE_MARGIN).clamp(0.0, COLUMN_WIDTH);
+    let side_margin = if cfg!(target_os = "android") {
+        14.0
+    } else {
+        SIDE_MARGIN
+    };
+    let column_width = (page.width() - 2.0 * side_margin).clamp(0.0, COLUMN_WIDTH);
     let room = super::caption_room(
         ui.ctx(),
         Rect::from_min_size(
@@ -239,7 +270,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // The column keeps a readable width and sits in the middle of a
             // wide window instead of leaving the space on its right empty.
             let full = ui.available_width();
-            let width = (full - 2.0 * SIDE_MARGIN).clamp(0.0, COLUMN_WIDTH);
+            let width = (full - 2.0 * side_margin).clamp(0.0, COLUMN_WIDTH);
             let column = Rect::from_min_size(
                 ui.cursor().min + vec2((full - width) / 2.0, TOP_MARGIN),
                 vec2(width, ui.available_height()),
@@ -396,9 +427,10 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         font_picker,
     );
-    appearance.row(
+    appearance.compact_row(
         translated(locale, "Wallpaper"),
         Text::default(),
+        120.0,
         move |ui, app| {
             let label = if app.account().settings.wallpaper_image.is_some() {
                 crate::i18n::gettext(app.locale, "Image").into_owned()
@@ -494,12 +526,13 @@ fn sections(app: &App) -> Vec<Section> {
             |settings| &mut settings.pause_other_media,
         );
     }
-    chats.row(
+    chats.compact_row(
         translated(locale, "Keep chats archived"),
         translated(
             locale,
             "When off, a new message brings an archived chat back to the list.",
         ),
+        64.0,
         move |ui, app| {
             let mut keep = app.settings.keep_chats_archived;
             let response = widgets::switch(ui, &mut keep);
@@ -652,9 +685,10 @@ fn sections(app: &App) -> Vec<Section> {
         |settings| &mut settings.send_typing,
     );
     app_lock_rows(app, &mut privacy);
-    privacy.row(
+    privacy.compact_row(
         translated(locale, "Blocked contacts"),
         "",
+        110.0,
         move |ui, app| {
             if theme::pill_button(
                 ui,
@@ -1238,14 +1272,15 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
         {
             app.actions.push(Action::OpenThemesFolder);
         }
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::ExternalLink),
-            &crate::i18n::gettext(app.locale, "How to make a theme"),
-            false,
-        )
-        .clicked()
+        if !cfg!(target_os = "android")
+            && theme::soft_button(
+                ui,
+                &palette,
+                Some(Icon::ExternalLink),
+                &crate::i18n::gettext(app.locale, "How to make a theme"),
+                false,
+            )
+            .clicked()
         {
             app.actions.push(Action::OpenUrl(THEMES_GUIDE.to_owned()));
         }
@@ -1694,8 +1729,8 @@ fn section(
         .corner_radius(CornerRadius::same(theme::RADIUS + 2))
         // Every row ends with its own gap, so the bottom margin is smaller.
         .inner_margin(Margin {
-            left: 20,
-            right: 20,
+            left: if cfg!(target_os = "android") { 14 } else { 20 },
+            right: if cfg!(target_os = "android") { 14 } else { 20 },
             top: 16,
             bottom: 6,
         })
@@ -2041,7 +2076,7 @@ fn toggle(
     let palette = app.palette;
     let mut value = *field(&mut app.settings);
     let mut changed = false;
-    widgets::setting_row(ui, &palette, label, description, |ui| {
+    widgets::setting_compact_row(ui, &palette, label, description, 64.0, |ui| {
         let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
         response.widget_info(|| {
@@ -2065,7 +2100,7 @@ fn account_toggle(
     let palette = app.palette;
     let mut value = *field(&mut app.account_mut().settings);
     let mut changed = false;
-    widgets::setting_row(ui, &palette, label, description, |ui| {
+    widgets::setting_compact_row(ui, &palette, label, description, 64.0, |ui| {
         let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
         response.widget_info(|| {

@@ -5727,10 +5727,10 @@ fn bubble(
             });
         }
         reply_on_double_click(&strip, message, actions);
-        // A phone's long press picks the message, and its bar offers the
-        // actions a mouse reaches with a right-click.
+        // A phone's long press opens the message's action menu, as on WhatsApp;
+        // multi-select stays inside that menu.
         if strip.long_touched() {
-            actions.push(Action::SelectMessage(message.id.clone()));
+            actions.push(Action::OpenMessageMenu(message.id.clone()));
         }
     }
     let mut response = None;
@@ -11081,7 +11081,7 @@ fn rich_body(
         },
     );
     if response.long_touched() && !view.selecting {
-        actions.push(Action::SelectMessage(message.id.clone()));
+        actions.push(Action::OpenMessageMenu(message.id.clone()));
     }
     // The expanded target owns pointer input in the padding. Preserve the
     // bubble gestures that lived there before, while double-clicks on actual

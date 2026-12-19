@@ -1278,6 +1278,30 @@ pub fn setting_row(
     description: &str,
     control: impl FnOnce(&mut Ui),
 ) {
+    let stack = ui.available_width() < 420.0;
+    if stack {
+        ui.vertical(|ui| {
+            rich_text(ui, label, theme::medium(14.0), palette.text);
+            if !description.is_empty() {
+                let description = line(
+                    ui,
+                    description,
+                    theme::regular(12.5),
+                    palette.secondary,
+                    ui.available_width(),
+                    usize::MAX,
+                );
+                let (rect, _) = ui.allocate_exact_size(description.size(), Sense::hover());
+                if ui.is_rect_visible(rect) {
+                    description.paint(ui, rect.min, palette.secondary);
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(control);
+        });
+        ui.add_space(12.0);
+        return;
+    }
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - 260.0).max(120.0));
@@ -1300,6 +1324,41 @@ pub fn setting_row(
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
     ui.add_space(10.0);
+}
+
+/// A setting row whose right-hand control is compact (such as a toggle switch
+/// or a short button), letting the title and description use the full width on
+/// narrow phone screens without truncating.
+pub fn setting_compact_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    description: &str,
+    reserve: f32,
+    control: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - reserve).max(80.0));
+            rich_text(ui, label, theme::medium(14.0), palette.text);
+            if !description.is_empty() {
+                let description = line(
+                    ui,
+                    description,
+                    theme::regular(12.5),
+                    palette.secondary,
+                    ui.available_width(),
+                    usize::MAX,
+                );
+                let (rect, _) = ui.allocate_exact_size(description.size(), Sense::hover());
+                if ui.is_rect_visible(rect) {
+                    description.paint(ui, rect.min, palette.secondary);
+                }
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+    ui.add_space(12.0);
 }
 
 pub fn paint_vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
