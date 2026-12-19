@@ -24,6 +24,8 @@ struct Window {
     shown_chat: Option<String>,
     /// The window's height in the last frame, to notice the keyboard opening.
     last_height: Option<f32>,
+    /// Whether the soft keyboard was last requested open against `ShortcutProxyView`.
+    keyboard_open: bool,
 }
 
 /// The system bars, in physical pixels, from the activity's window insets.
@@ -262,6 +264,13 @@ impl eframe::App for Window {
                 memory.surrender_focus(egui::Id::unique("composer-text"));
             });
         }
+        // Drive the soft keyboard explicitly against ShortcutProxyView so both
+        // opening the keyboard and intercepting FUTO Ctrl shortcuts work.
+        let wants_keyboard = ui.ctx().output(|out| out.ime.is_some());
+        if wants_keyboard != self.keyboard_open {
+            self.keyboard_open = wants_keyboard;
+            zapfast::android::set_keyboard_open(wants_keyboard);
+        }
         // A window is here, so anything the backend waited to hand over can go.
         let startups: Vec<_> = app
             .accounts
@@ -351,6 +360,8 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+    let wake_ctrl = handle.create_waker();
+    zapfast::android::set_ctrl_waker(move || wake_ctrl.wake());
     let result = eframe::run_native(
         "ZapFast",
         options,
@@ -365,6 +376,7 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
                 shrinking: false,
                 shown_chat: None,
                 last_height: None,
+                keyboard_open: false,
             }))
         }),
     );

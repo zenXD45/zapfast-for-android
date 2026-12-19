@@ -36,6 +36,8 @@ mod activity {
     static PICKED_READY: Condvar = Condvar::new();
     /// Ctrl shortcuts intercepted by `MainActivity.dispatchKeyEvent`.
     static CTRL_SHORTCUTS: Mutex<Vec<char>> = Mutex::new(Vec::new());
+    /// Wakes the native event loop when a Ctrl shortcut arrives from Java.
+    static CTRL_WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
     /// Live native notifications, keyed by the id in their PendingIntent.
     struct Delivery {
@@ -282,6 +284,35 @@ mod activity {
         Some(std::borrow::Cow::from(&*text).into_owned())
     }
 
+    /// Registers a callback that wakes the window loop when a Ctrl shortcut arrives.
+    pub fn set_ctrl_waker(wake: impl Fn() + Send + Sync + 'static) {
+        let _ = CTRL_WAKER.set(Box::new(wake));
+    }
+
+    /// Shows or hides the Android soft keyboard against `ShortcutProxyView`.
+    pub fn set_keyboard_open(open: bool) {
+        use jni::objects::{JObject, JValue};
+
+        let Some((vm, activity)) = APP.get().copied() else {
+            return;
+        };
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw((vm as *mut jni::sys::JavaVM).cast()) })
+        else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        // SAFETY: the pointer came from the live activity given to the entry.
+        let activity = unsafe { JObject::from_raw(activity as jni::sys::jobject) };
+        let _ = env.call_method(
+            &activity,
+            "setKeyboardOpen",
+            "(Z)V",
+            &[JValue::Bool(u8::from(open))],
+        );
+    }
+
     /// Returns and clears Ctrl shortcuts queued from Android's `dispatchKeyEvent`.
     pub fn take_ctrl_shortcuts() -> Vec<char> {
         std::mem::take(
@@ -302,6 +333,9 @@ mod activity {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .push(ch);
+            if let Some(wake) = CTRL_WAKER.get() {
+                wake();
+            }
         }
     }
 
@@ -581,6 +615,6 @@ mod activity {
 #[cfg(target_os = "android")]
 pub use activity::{
     cancel_notification, clipboard_text, copy_text, open_file, pick_documents, pick_media,
-    register_notification, release_notification, set_app, show_notification, stop_link_service,
-    take_ctrl_shortcuts, take_notification_opens, take_photo,
+    register_notification, release_notification, set_app, set_ctrl_waker, set_keyboard_open,
+    show_notification, stop_link_service, take_ctrl_shortcuts, take_notification_opens, take_photo,
 };
