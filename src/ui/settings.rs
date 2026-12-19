@@ -1260,6 +1260,17 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
             info.current_text_value = Some(selected.to_owned());
             info
         });
+        if theme::soft_button(
+            ui,
+            &palette,
+            Some(Icon::Pencil),
+            &crate::i18n::gettext(app.locale, "Customize theme…"),
+            false,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::Open(Page::ThemeEditor));
+        }
         if !cfg!(target_os = "android")
             && theme::soft_button(
                 ui,

@@ -123,46 +123,46 @@ fn safe_area(edges: (i32, i32, i32, i32), pixels_per_point: f32) -> egui::SafeAr
     })
 }
 
-/// Maps a Ctrl shortcut queued by `MainActivity.dispatchKeyEvent` into the
-/// corresponding `egui::Event`. winit's Android backend never emits
-/// `ModifiersChanged`, so without this interception Ctrl+A/C/V/X/Z/Y arrive as
-/// plain text letters instead of editing shortcuts.
+/// Maps a shortcut or editing key queued by `MainActivity` into the
+/// corresponding `egui::Event`s. winit's Android backend never emits
+/// `ModifiersChanged`, and routing Backspace/Delete through the same path
+/// ensures soft-keyboard deletion clears an active selection (e.g. after
+/// Ctrl+A) rather than collapsing or deleting a single character.
 #[cfg(any(target_os = "android", test))]
-fn ctrl_shortcut_event(
-    key: char,
-    clipboard: impl FnOnce() -> Option<String>,
-) -> Option<egui::Event> {
+fn ctrl_shortcut_events(key: char, clipboard: impl FnOnce() -> Option<String>) -> Vec<egui::Event> {
     let cmd = egui::Modifiers {
         ctrl: true,
         command: true,
         ..Default::default()
     };
+    let tap = |key: egui::Key, modifiers: egui::Modifiers| {
+        vec![
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers,
+            },
+        ]
+    };
     match key {
-        'a' => Some(egui::Event::Key {
-            key: egui::Key::A,
-            physical_key: Some(egui::Key::A),
-            pressed: true,
-            repeat: false,
-            modifiers: cmd,
-        }),
-        'c' => Some(egui::Event::Copy),
-        'x' => Some(egui::Event::Cut),
-        'v' => clipboard().map(egui::Event::Paste),
-        'z' => Some(egui::Event::Key {
-            key: egui::Key::Z,
-            physical_key: Some(egui::Key::Z),
-            pressed: true,
-            repeat: false,
-            modifiers: cmd,
-        }),
-        'y' => Some(egui::Event::Key {
-            key: egui::Key::Z,
-            physical_key: Some(egui::Key::Z),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers { shift: true, ..cmd },
-        }),
-        _ => None,
+        'a' => tap(egui::Key::A, cmd),
+        'c' => vec![egui::Event::Copy],
+        'x' => vec![egui::Event::Cut],
+        'v' => clipboard().map(egui::Event::Paste).into_iter().collect(),
+        'z' => tap(egui::Key::Z, cmd),
+        'y' => tap(egui::Key::Z, egui::Modifiers { shift: true, ..cmd }),
+        '\u{08}' => tap(egui::Key::Backspace, egui::Modifiers::NONE),
+        '\u{7f}' => tap(egui::Key::Delete, egui::Modifiers::NONE),
+        _ => Vec::new(),
     }
 }
 
@@ -190,9 +190,9 @@ impl eframe::App for Window {
             ctx.pixels_per_point(),
         ));
         for key in zapfast::android::take_ctrl_shortcuts() {
-            if let Some(event) = ctrl_shortcut_event(key, zapfast::android::clipboard_text) {
-                input.events.push(event);
-            }
+            input
+                .events
+                .extend(ctrl_shortcut_events(key, zapfast::android::clipboard_text));
         }
     }
 
@@ -387,52 +387,128 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ctrl_shortcut_event, safe_area};
+    use super::{ctrl_shortcut_events, safe_area};
 
     #[test]
     fn ctrl_shortcuts_map_to_egui_editing_events() {
         let none = || None;
+        let a = ctrl_shortcut_events('a', none);
         assert!(matches!(
-            ctrl_shortcut_event('a', none),
-            Some(egui::Event::Key {
-                key: egui::Key::A,
-                pressed: true,
-                modifiers,
-                ..
-            }) if modifiers.ctrl && modifiers.command
+            a.as_slice(),
+            [
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    pressed: true,
+                    modifiers,
+                    ..
+                },
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    pressed: false,
+                    ..
+                }
+            ] if modifiers.ctrl && modifiers.command
         ));
         assert!(matches!(
-            ctrl_shortcut_event('c', none),
-            Some(egui::Event::Copy)
+            ctrl_shortcut_events('c', none).as_slice(),
+            [egui::Event::Copy]
         ));
         assert!(matches!(
-            ctrl_shortcut_event('x', none),
-            Some(egui::Event::Cut)
+            ctrl_shortcut_events('x', none).as_slice(),
+            [egui::Event::Cut]
         ));
         assert!(matches!(
-            ctrl_shortcut_event('v', || Some("hello".into())),
-            Some(egui::Event::Paste(text)) if text == "hello"
+            ctrl_shortcut_events('v', || Some("hello".into())).as_slice(),
+            [egui::Event::Paste(text)] if text == "hello"
         ));
-        assert!(ctrl_shortcut_event('v', none).is_none());
+        assert!(ctrl_shortcut_events('v', none).is_empty());
         assert!(matches!(
-            ctrl_shortcut_event('z', none),
-            Some(egui::Event::Key {
-                key: egui::Key::Z,
-                pressed: true,
-                modifiers,
-                ..
-            }) if modifiers.ctrl && modifiers.command && !modifiers.shift
+            ctrl_shortcut_events('z', none).as_slice(),
+            [
+                egui::Event::Key {
+                    key: egui::Key::Z,
+                    pressed: true,
+                    modifiers,
+                    ..
+                },
+                egui::Event::Key {
+                    key: egui::Key::Z,
+                    pressed: false,
+                    ..
+                }
+            ] if modifiers.ctrl && modifiers.command && !modifiers.shift
         ));
         assert!(matches!(
-            ctrl_shortcut_event('y', none),
-            Some(egui::Event::Key {
-                key: egui::Key::Z,
-                pressed: true,
-                modifiers,
-                ..
-            }) if modifiers.ctrl && modifiers.command && modifiers.shift
+            ctrl_shortcut_events('y', none).as_slice(),
+            [
+                egui::Event::Key {
+                    key: egui::Key::Z,
+                    pressed: true,
+                    modifiers,
+                    ..
+                },
+                egui::Event::Key {
+                    key: egui::Key::Z,
+                    pressed: false,
+                    ..
+                }
+            ] if modifiers.ctrl && modifiers.command && modifiers.shift
         ));
-        assert!(ctrl_shortcut_event('q', none).is_none());
+        assert!(matches!(
+            ctrl_shortcut_events('\u{08}', none).as_slice(),
+            [
+                egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    pressed: true,
+                    ..
+                },
+                egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    pressed: false,
+                    ..
+                }
+            ]
+        ));
+        assert!(matches!(
+            ctrl_shortcut_events('\u{7f}', none).as_slice(),
+            [
+                egui::Event::Key {
+                    key: egui::Key::Delete,
+                    pressed: true,
+                    ..
+                },
+                egui::Event::Key {
+                    key: egui::Key::Delete,
+                    pressed: false,
+                    ..
+                }
+            ]
+        ));
+        assert!(ctrl_shortcut_events('q', none).is_empty());
+    }
+
+    #[test]
+    fn select_all_then_backspace_deletes_entire_draft() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("select-all-backspace-test");
+        let mut draft = "hello world".to_owned();
+        let mut run = |events: Vec<egui::Event>, request_focus: bool| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let response = ui.add(egui::TextEdit::multiline(&mut draft).id(id));
+                if request_focus {
+                    response.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+        };
+        run(vec![], true);
+        run(ctrl_shortcut_events('a', || None), false);
+        run(ctrl_shortcut_events('\u{08}', || None), false);
+        assert_eq!(draft, "");
     }
 
     #[test]

@@ -63,6 +63,19 @@ pub struct Palette {
     /// WhatsApp's: only the built-in Messages palettes choose another.
     #[serde(skip)]
     pub bubbles: BubbleStyle,
+    /// Enables refractive liquid glass on headers, floating pills, composer,
+    /// and the Android bottom bar.
+    #[serde(default)]
+    pub glass: bool,
+    /// Uses rounded pill-style message bubbles (like Messages / Telegram).
+    #[serde(default)]
+    pub rounded_bubbles: bool,
+    /// Optional bottom colour for an outgoing message bubble gradient.
+    #[serde(default)]
+    pub bubble_out_end: Option<Color32>,
+    /// Optional custom corner radius for message bubbles (4..=24).
+    #[serde(default)]
+    pub bubble_radius: Option<u8>,
 }
 
 /// The shape of message bubbles.
@@ -105,6 +118,10 @@ impl Palette {
             link: Color32::from_rgb(0x53, 0xbd, 0xeb),
             read: Color32::from_rgb(0x53, 0xbd, 0xeb),
             bubbles: BubbleStyle::WhatsApp,
+            glass: false,
+            rounded_bubbles: false,
+            bubble_out_end: None,
+            bubble_radius: None,
         }
     }
 
@@ -139,6 +156,10 @@ impl Palette {
             link: Color32::from_rgb(0x64, 0xd2, 0xff),
             read: Color32::from_rgb(0x64, 0xd2, 0xff),
             bubbles: BubbleStyle::Messages,
+            glass: false,
+            rounded_bubbles: false,
+            bubble_out_end: None,
+            bubble_radius: None,
         }
     }
 
@@ -171,6 +192,78 @@ impl Palette {
             link: Color32::from_rgb(0x00, 0x66, 0xcc),
             read: Color32::from_rgb(0x00, 0x66, 0xcc),
             bubbles: BubbleStyle::Messages,
+            glass: false,
+            rounded_bubbles: false,
+            bubble_out_end: None,
+            bubble_radius: None,
+        }
+    }
+
+    /// Deep Telegram-inspired dark theme with refractive liquid glass and
+    /// cool sky-blue gradient outgoing bubbles.
+    pub fn liquid_dark() -> Self {
+        Self {
+            dark: true,
+            window: Color32::from_rgb(0x0e, 0x16, 0x21),
+            panel: Color32::from_rgb(0x17, 0x21, 0x2b),
+            surface: Color32::from_rgb(0x20, 0x2b, 0x36),
+            surface_hover: Color32::from_rgb(0x28, 0x35, 0x43),
+            surface_active: Color32::from_rgb(0x31, 0x41, 0x52),
+            outline: Color32::from_rgb(0x24, 0x31, 0x3e),
+            text: Color32::from_rgb(0xf2, 0xf6, 0xfa),
+            secondary: Color32::from_rgb(0x9a, 0xb0, 0xc4),
+            dim: Color32::from_rgb(0x82, 0x97, 0xab),
+            accent: Color32::from_rgb(0x33, 0x90, 0xec),
+            accent_hover: Color32::from_rgb(0x52, 0xa5, 0xf5),
+            on_accent: Color32::WHITE,
+            danger: Color32::from_rgb(0xff, 0x5e, 0x6c),
+            warning: Color32::from_rgb(0xff, 0xc8, 0x57),
+            overlay: Color32::from_rgb(0x1c, 0x27, 0x33),
+            shadow: Color32::from_black_alpha(150),
+            chat: Color32::from_rgb(0x0e, 0x16, 0x21),
+            bubble_in: Color32::from_rgb(0x18, 0x25, 0x33),
+            bubble_out: Color32::from_rgb(0x2b, 0x52, 0x78),
+            link: Color32::from_rgb(0x64, 0xb5, 0xf6),
+            read: Color32::from_rgb(0x64, 0xb5, 0xf6),
+            bubbles: BubbleStyle::WhatsApp,
+            glass: true,
+            rounded_bubbles: true,
+            bubble_out_end: Some(Color32::from_rgb(0x1e, 0x60, 0x91)),
+            bubble_radius: Some(16),
+        }
+    }
+
+    /// Bright Telegram-inspired light theme with refractive liquid glass and
+    /// crisp soft blue-mint outgoing bubbles.
+    pub fn liquid_light() -> Self {
+        Self {
+            dark: false,
+            window: Color32::from_rgb(0xee, 0xf3, 0xf8),
+            panel: Color32::from_rgb(0xf8, 0xfa, 0xfd),
+            surface: Color32::from_rgb(0xe8, 0xef, 0xf6),
+            surface_hover: Color32::from_rgb(0xdc, 0xe6, 0xf1),
+            surface_active: Color32::from_rgb(0xcf, 0xdd, 0xec),
+            outline: Color32::from_rgb(0xd8, 0xe2, 0xec),
+            text: Color32::from_rgb(0x14, 0x20, 0x2b),
+            secondary: Color32::from_rgb(0x4c, 0x60, 0x72),
+            dim: Color32::from_rgb(0x60, 0x73, 0x85),
+            accent: Color32::from_rgb(0x1e, 0x88, 0xe5),
+            accent_hover: Color32::from_rgb(0x15, 0x6f, 0xc4),
+            on_accent: Color32::WHITE,
+            danger: Color32::from_rgb(0xd9, 0x26, 0x45),
+            warning: Color32::from_rgb(0xa0, 0x5c, 0x00),
+            overlay: Color32::from_rgb(0xfc, 0xfd, 0xff),
+            shadow: Color32::from_black_alpha(LIGHT_SHADOW_ALPHA),
+            chat: Color32::from_rgb(0xe5, 0xed, 0xf5),
+            bubble_in: Color32::WHITE,
+            bubble_out: Color32::from_rgb(0xdc, 0xef, 0xff),
+            link: Color32::from_rgb(0x0b, 0x6b, 0xb8),
+            read: Color32::from_rgb(0x1e, 0x88, 0xe5),
+            bubbles: BubbleStyle::WhatsApp,
+            glass: true,
+            rounded_bubbles: true,
+            bubble_out_end: Some(Color32::from_rgb(0xc8, 0xe6, 0xfd)),
+            bubble_radius: Some(16),
         }
     }
 
@@ -204,7 +297,25 @@ impl Palette {
             // The lighter blue vanished on the green outgoing bubble.
             read: Color32::from_rgb(0x02, 0x7e, 0xb5),
             bubbles: BubbleStyle::WhatsApp,
+            glass: false,
+            rounded_bubbles: false,
+            bubble_out_end: None,
+            bubble_radius: None,
         }
+    }
+
+    /// The bubble shape this palette uses, respecting custom-theme overrides.
+    pub fn effective_bubble_style(&self) -> BubbleStyle {
+        if self.rounded_bubbles {
+            BubbleStyle::Messages
+        } else {
+            self.bubbles
+        }
+    }
+
+    /// The corner radius for message bubbles when a custom theme overrides it.
+    pub fn effective_bubble_radius(&self) -> Option<u8> {
+        self.bubble_radius.map(|r| r.clamp(4, 24))
     }
 
     /// The two ends of the gradient your own bubbles run through in the
@@ -213,6 +324,9 @@ impl Palette {
     /// Mac). [`Palette::bubble_out`] is the top, the lighter end, against
     /// which the text on the bubble is checked. `None` elsewhere.
     pub fn bubble_out_gradient(&self) -> Option<(Color32, Color32)> {
+        if let Some(bottom) = self.bubble_out_end {
+            return Some((self.bubble_out, bottom));
+        }
         (self.bubbles == BubbleStyle::Messages).then(|| {
             let [_, bottom] = if self.dark {
                 MESSAGES_BLUE_DARK
@@ -223,11 +337,11 @@ impl Palette {
         })
     }
 
-    /// Whether this is the Messages theme's glass: a frosted header, glass
-    /// pills and tints, on every platform. Whether the desktop also shows
-    /// through the window is [`crate::backdrop::active`].
+    /// Whether this theme draws frosted / liquid glass surfaces: a frosted
+    /// header, glass pills and tints, on every platform. Whether the desktop
+    /// also shows through the window is [`crate::backdrop::active`].
     pub fn vibrant(&self) -> bool {
-        self.bubbles == BubbleStyle::Messages
+        self.bubbles == BubbleStyle::Messages || self.glass
     }
 
     /// The chat list's background. Over a window's material it only darkens

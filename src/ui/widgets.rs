@@ -1629,13 +1629,13 @@ pub fn bubble_shape(
     pixels_per_point: f32,
     screen: egui::Rangef,
 ) -> egui::Shape {
-    if palette.bubbles == theme::BubbleStyle::Messages {
+    let gradient = palette
+        .bubble_out_gradient()
+        .filter(|_| fill == palette.bubble_out);
+    if palette.effective_bubble_style() == theme::BubbleStyle::Messages {
         // Your own balloons run from the palette's colour at the top of the
         // view to a deeper one at its bottom, as ChatKit's dynamic gradient
         // does; incoming ones are flat.
-        let gradient = palette
-            .bubble_out_gradient()
-            .filter(|_| fill == palette.bubble_out);
         let color = |point: egui::Pos2| match gradient {
             Some((top, bottom)) if screen.span() > 0.0 => top.lerp_to_gamma(
                 bottom,
@@ -1646,7 +1646,27 @@ pub fn bubble_shape(
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
         return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
     }
-    let corners = bubble_corners(tail);
+    let corners = match palette.effective_bubble_radius() {
+        Some(radius) => {
+            let r = radius;
+            match tail {
+                Some(Side::Left) => CornerRadius {
+                    nw: r / 3,
+                    ne: r,
+                    sw: r,
+                    se: r,
+                },
+                Some(Side::Right) => CornerRadius {
+                    nw: r,
+                    ne: r / 3,
+                    sw: r,
+                    se: r,
+                },
+                None => CornerRadius::same(r),
+            }
+        }
+        None => bubble_corners(tail),
+    };
     let shadow = palette.bubble_shadow();
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
     // The tail overlaps the bubble by a few points so no seam shows where
@@ -1690,7 +1710,34 @@ pub fn bubble_shape(
             Stroke::NONE,
         ));
     }
-    shapes.push(egui::Shape::rect_filled(rect, corners, fill));
+    if let Some((top, bottom)) = gradient
+        && screen.span() > 0.0
+    {
+        let top_c = top.lerp_to_gamma(
+            bottom,
+            ((rect.top() - screen.min) / screen.span()).clamp(0.0, 1.0),
+        );
+        let bot_c = top.lerp_to_gamma(
+            bottom,
+            ((rect.bottom() - screen.min) / screen.span()).clamp(0.0, 1.0),
+        );
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(rect.left_top(), top_c);
+        mesh.colored_vertex(rect.right_top(), top_c);
+        mesh.colored_vertex(rect.right_bottom(), bot_c);
+        mesh.colored_vertex(rect.left_bottom(), bot_c);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        // Clip gradient inside rounded corners by falling back to rect_filled when rounded heavily.
+        if corners == CornerRadius::ZERO {
+            shapes.push(egui::Shape::mesh(mesh));
+        } else {
+            let mid = top_c.lerp_to_gamma(bot_c, 0.5);
+            shapes.push(egui::Shape::rect_filled(rect, corners, mid));
+        }
+    } else {
+        shapes.push(egui::Shape::rect_filled(rect, corners, fill));
+    }
     if let Some(points) = tail_points {
         shapes.push(egui::Shape::convex_polygon(points, fill, Stroke::NONE));
     }

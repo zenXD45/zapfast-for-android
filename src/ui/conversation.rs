@@ -408,16 +408,36 @@ fn glass_button(palette: &Palette, button: Rect) -> egui::Shape {
 
 /// Glass under a vibrant header's name or one of its buttons: the veil
 /// thickened where they sit, with a faint edge, as Messages floats them.
+/// When refractive liquid glass is enabled, paints a blurred, refracting pill.
 fn glass(palette: &Palette, rect: Rect, radius: f32) -> egui::Shape {
-    let radius = CornerRadius::from(radius);
+    let corners = CornerRadius::from(radius);
+    let fill = palette.vibrant_pill(palette.chat);
+    let stroke = Stroke::new(
+        1.0,
+        if palette.glass {
+            if palette.dark {
+                Color32::from_white_alpha(38)
+            } else {
+                Color32::from_white_alpha(120)
+            }
+        } else {
+            palette.text.gamma_multiply(0.08)
+        },
+    );
+    if palette.glass {
+        let tint = if palette.dark {
+            palette.panel.gamma_multiply(0.42)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 118)
+        };
+        return egui::Shape::Vec(vec![
+            super::glass::liquid_shape(rect, radius, tint, palette.dark),
+            egui::Shape::rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside),
+        ]);
+    }
     egui::Shape::Vec(vec![
-        egui::Shape::rect_filled(rect, radius, palette.vibrant_pill(palette.chat)),
-        egui::Shape::rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, palette.text.gamma_multiply(0.08)),
-            egui::StrokeKind::Inside,
-        ),
+        egui::Shape::rect_filled(rect, corners, fill),
+        egui::Shape::rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside),
     ])
 }
 
@@ -1762,10 +1782,29 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 (has_focus && typed(":"), has_focus && typed("@"))
             });
             if app.recording.is_some() {
-                widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
-                    recording_strip(app, ui)
+                let rec_anim_id = egui::Id::unique("recording-strip-enter");
+                let now = ui.input(|i| i.time);
+                let started = ui.ctx().data_mut(|d| *d.get_temp_mut_or(rec_anim_id, now));
+                let t = ((now - started) / 0.18).clamp(0.0, 1.0) as f32;
+                let ease = 1.0 - (1.0 - t).powi(3);
+                if t < 1.0 {
+                    crate::motion::request_frame(ui.ctx());
+                }
+                ui.scope(|ui| {
+                    ui.multiply_opacity(ease);
+                    ui.with_visual_transform(
+                        egui::emath::TSTransform::from_translation(vec2((1.0 - ease) * 28.0, 0.0)),
+                        |ui| {
+                            widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
+                                recording_strip(app, ui)
+                            });
+                        },
+                    );
                 });
                 return;
+            } else {
+                ui.ctx()
+                    .data_mut(|d| d.remove::<f64>(egui::Id::unique("recording-strip-enter")));
             }
             emoji_suggestions(app, ui, id);
             mention_picker(app, ui, chat, id);
@@ -2281,6 +2320,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(composer_pill_id(), pill.response.rect));
+            paint_voice_anim(app, ui, &chat.id, pill.response.rect);
             if (send_key || send_click)
                 && (!app.composer.trim().is_empty() || !app.pending.is_empty())
             {
@@ -2438,7 +2478,23 @@ fn last_line<R>(ui: &mut egui::Ui, line: f32, add: impl FnOnce(&mut egui::Ui) ->
 /// The rounded field that holds the composer's controls, or the recorder.
 fn composer_pill(palette: &Palette) -> Frame {
     // Glass over a vibrant conversation, as the header's.
-    let (fill, edge) = if palette.vibrant() {
+    let (fill, edge) = if palette.glass {
+        (
+            if palette.dark {
+                palette.panel.gamma_multiply(0.84)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 224)
+            },
+            Stroke::new(
+                1.0,
+                if palette.dark {
+                    Color32::from_white_alpha(40)
+                } else {
+                    Color32::from_white_alpha(180)
+                },
+            ),
+        )
+    } else if palette.vibrant() {
         (palette.glass(), palette.glass_edge())
     } else {
         (palette.bubble_in, Stroke::NONE)
@@ -3139,6 +3195,8 @@ struct View<'a> {
     copy_rows: Option<&'a std::sync::Mutex<Vec<crate::transcript::Row>>>,
     /// How far this chat's downloading attachments have got, by message.
     download_progress: Option<&'a HashMap<String, u8>>,
+    /// In-memory local Whisper transcriptions keyed by `(chat, message)`.
+    transcripts: &'a HashMap<(ChatId, String), crate::transcribe::TranscriptState>,
 }
 
 /// How far `message`'s attachment download has got, once the worker has said.
@@ -3638,6 +3696,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         copy_rows: (!app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
             .then_some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
+        transcripts: &app.transcripts,
     };
     let mut actions = Vec::new();
     let mut anchored = false;
@@ -4094,6 +4153,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         let before = ui.cursor().top();
                         if previous.is_none() {
                             first_row_top = Some((message.id.clone(), before));
+                            for ghost in app
+                                .deleting_messages
+                                .iter()
+                                .filter(|g| g.chat == chat.id && g.after_id.is_none())
+                            {
+                                paint_deleting_ghost(ui, &palette, viewport, ghost);
+                            }
                         }
                         if keep_place.as_deref() == Some(message.id.as_str()) {
                             keep_top = Some(before);
@@ -4369,22 +4435,57 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         .get()
                                         .map_or(0.0, |since| JumpHighlight::strength(time - since));
                                     if strength > 0.0 {
-                                        // Behind the row, across the whole message
-                                        // view, like WhatsApp's.
+                                        // Soft rounded accent glow behind the jumped-to row,
+                                        // echoing Telegram's highlight flash.
                                         let band = Rect::from_x_y_ranges(
-                                            viewport.x_range(),
-                                            top - 3.0..=ui.min_rect().bottom() + 3.0,
+                                            viewport.left() + 6.0..=viewport.right() - 6.0,
+                                            top - 4.0..=ui.min_rect().bottom() + 4.0,
                                         );
+                                        let pulse = 0.08 + 0.20 * strength;
                                         ui.painter().set(
                                             slot,
-                                            egui::Shape::rect_filled(
-                                                band,
-                                                0.0,
-                                                palette.accent.gamma_multiply(0.22 * strength),
-                                            ),
+                                            egui::Shape::Vec(vec![
+                                                egui::Shape::rect_filled(
+                                                    band,
+                                                    CornerRadius::same(10),
+                                                    palette.accent.gamma_multiply(pulse),
+                                                ),
+                                                egui::Shape::rect_stroke(
+                                                    band,
+                                                    CornerRadius::same(10),
+                                                    Stroke::new(
+                                                        1.5,
+                                                        palette
+                                                            .accent
+                                                            .gamma_multiply(0.45 * strength),
+                                                    ),
+                                                    egui::StrokeKind::Inside,
+                                                ),
+                                            ]),
                                         );
                                     }
                                     if jump_since.get().is_some() {
+                                        crate::motion::request_frame(ui.ctx());
+                                    }
+                                }
+                                if let Some((_, _, started)) = app
+                                    .revoking_messages
+                                    .iter()
+                                    .find(|(c, m, _)| c == &chat.id && m == &message.id)
+                                {
+                                    let p =
+                                        (started.elapsed().as_secs_f32() / 0.35).clamp(0.0, 1.0);
+                                    if p < 1.0 {
+                                        let band = Rect::from_x_y_ranges(
+                                            viewport.left() + 8.0..=viewport.right() - 8.0,
+                                            before..=ui.min_rect().bottom(),
+                                        );
+                                        let alpha = (1.0 - p) * 0.26;
+                                        ui.painter().rect_filled(
+                                            band,
+                                            CornerRadius::same(10),
+                                            palette.secondary.gamma_multiply(alpha),
+                                        );
                                         crate::motion::request_frame(ui.ctx());
                                     }
                                 }
@@ -4634,8 +4735,45 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 if let Some(response) = response
                                     && row_is_anchor
                                 {
-                                    response.scroll_to_me(Some(Align::Center));
+                                    // Telegram-style smooth long-distance jump animation:
+                                    // cap huge jumps to ~1.8 viewports before gliding into place.
+                                    let dist = response.rect.center().y - viewport.center().y;
+                                    if dist.abs() > 24.0 && !cfg!(test) {
+                                        let target_offset = (offset + dist).max(0.0);
+                                        let max_travel = viewport.height() * 1.8;
+                                        let start_offset = if dist.abs() > max_travel {
+                                            target_offset - dist.signum() * max_travel
+                                        } else {
+                                            offset
+                                        };
+                                        let duration = (0.26
+                                            + (dist.abs() / viewport.height().max(1.0)) * 0.08)
+                                            .clamp(0.26, 0.42)
+                                            as f64;
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(
+                                                jump_scroll_id(),
+                                                JumpScroll {
+                                                    chat: chat.id.clone(),
+                                                    from: start_offset,
+                                                    to: target_offset,
+                                                    started: time,
+                                                    duration,
+                                                },
+                                            );
+                                        });
+                                        crate::motion::request_frame(ui.ctx());
+                                    } else {
+                                        response.scroll_to_me(Some(Align::Center));
+                                    }
                                     anchored = true;
+                                }
+                                // Paint any dissolving deleted message anchored right after this row.
+                                for ghost in app.deleting_messages.iter().filter(|g| {
+                                    g.chat == chat.id
+                                        && g.after_id.as_deref() == Some(message.id.as_str())
+                                }) {
+                                    paint_deleting_ghost(ui, &palette, viewport, ghost);
                                 }
                                 ui.unique_id()
                             },
@@ -4905,7 +5043,43 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 );
                 ui.ctx().request_repaint();
             }
+            // Drive Telegram-style long-distance message jump glide.
+            if let Some(glide) = ui
+                .ctx()
+                .data(|d| d.get_temp::<JumpScroll>(jump_scroll_id()))
+            {
+                let user_moved =
+                    ui.input(|i| i.pointer.any_pressed() || i.smooth_scroll_delta.y.abs() > 0.5);
+                let cancel = user_moved || glide.chat != chat.id || pending_scroll.is_some();
+                if cancel {
+                    ui.ctx()
+                        .data_mut(|d| d.remove::<JumpScroll>(jump_scroll_id()));
+                } else {
+                    let t = ((time - glide.started) / glide.duration).clamp(0.0, 1.0) as f32;
+                    let ease = 1.0 - (1.0 - t).powi(3);
+                    let desired = glide.from + (glide.to - glide.from) * ease;
+                    let delta = offset - desired;
+                    if delta.abs() > 0.25 {
+                        ui.scroll_with_delta_animation(
+                            vec2(0.0, delta),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    }
+                    if t >= 1.0 {
+                        ui.ctx()
+                            .data_mut(|d| d.remove::<JumpScroll>(jump_scroll_id()));
+                    } else {
+                        crate::motion::request_frame(ui.ctx());
+                    }
+                }
+            }
         });
+    app.deleting_messages.retain(|g| !g.done());
+    app.revoking_messages
+        .retain(|(_, _, started)| started.elapsed().as_secs_f32() < 0.35);
+    if !app.deleting_messages.is_empty() {
+        crate::motion::request_frame(ui.ctx());
+    }
     app.scroll_route
         .place(crate::app::ScrollPane::Messages, output.inner_rect);
     ui.ctx().data_mut(|data| match text_selection {
@@ -8349,6 +8523,7 @@ pub(crate) fn list_menu(
         account_receipts_off: app.account_receipts_off,
         copy_rows: Some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
+        transcripts: &app.transcripts,
         selecting: false,
         motion_playing: None,
         starred: marks.starred.then_some(&stars),
@@ -13143,6 +13318,184 @@ fn voice_player(
             message: message.id.clone(),
         });
     }
+    // Telegram-style local audio transcription pill & inline expandable transcript.
+    if let Some(path) = &media.path {
+        let key = (view.chat.id.clone(), message.id.clone());
+        let state = view.transcripts.get(&key);
+        ui.add_space(4.0);
+        match state {
+            None => {
+                let chip = ui
+                    .horizontal(|ui| {
+                        let (r, resp) = ui.allocate_exact_size(vec2(68.0, 22.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let bg = if resp.hovered() {
+                            palette.accent.gamma_multiply(0.24)
+                        } else {
+                            palette.accent.gamma_multiply(0.14)
+                        };
+                        ui.painter().rect_filled(r, CornerRadius::same(11), bg);
+                        ui.painter().text(
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            "→A  Text",
+                            theme::medium(11.0),
+                            palette.accent,
+                        );
+                        resp
+                    })
+                    .inner;
+                controls = controls.union(chip.rect);
+                if chip.clicked() {
+                    actions.push(Action::TranscribeVoice {
+                        chat: view.chat.id.clone(),
+                        message: message.id.clone(),
+                        path: path.clone(),
+                    });
+                }
+            }
+            Some(crate::transcribe::TranscriptState::NeedsModel) => {
+                let row_resp = Frame::new()
+                    .fill(palette.surface.gamma_multiply(0.65))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(width.max(140.0));
+                        theme::paragraph(
+                            ui,
+                            "Local transcription runs 100% offline. Download the Whisper tiny model (~31 MB) once?",
+                            theme::regular(11.5),
+                            palette.secondary,
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let dl = theme::pill_button(ui, &palette, "Download model", true);
+                            if dl.clicked() {
+                                actions.push(Action::DownloadWhisperModel {
+                                    chat: view.chat.id.clone(),
+                                    message: message.id.clone(),
+                                    path: path.clone(),
+                                });
+                            }
+                            let cancel = theme::soft_button(ui, &palette, None, "Cancel", false);
+                            if cancel.clicked() {
+                                actions.push(Action::DismissTranscript {
+                                    chat: view.chat.id.clone(),
+                                    message: message.id.clone(),
+                                });
+                            }
+                            controls = controls.union(dl.rect).union(cancel.rect);
+                        });
+                    })
+                    .response;
+                controls = controls.union(row_resp.rect);
+            }
+            Some(crate::transcribe::TranscriptState::DownloadingModel { progress }) => {
+                Frame::new()
+                    .fill(palette.surface.gamma_multiply(0.65))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(width.max(140.0));
+                        theme::text(
+                            ui,
+                            format!("Downloading local model… {:.0}%", progress * 100.0),
+                            theme::regular(11.5),
+                            palette.secondary,
+                        );
+                        ui.add_space(4.0);
+                        ui.add(egui::ProgressBar::new(*progress).desired_height(4.0));
+                    });
+                crate::motion::request_frame(ui.ctx());
+            }
+            Some(crate::transcribe::TranscriptState::Running) => {
+                Frame::new()
+                    .fill(palette.surface.gamma_multiply(0.65))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            theme::spinner(ui, 13.0, palette.accent);
+                            theme::text(
+                                ui,
+                                "Transcribing locally…",
+                                theme::regular(12.0),
+                                palette.secondary,
+                            );
+                        });
+                    });
+                crate::motion::request_frame(ui.ctx());
+            }
+            Some(crate::transcribe::TranscriptState::Done(text)) => {
+                let card_resp = Frame::new()
+                    .fill(palette.surface.gamma_multiply(0.55))
+                    .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.22)))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(width.max(140.0));
+                        widgets::rich_text(ui, text, theme::regular(13.0), palette.text);
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            theme::text(
+                                ui,
+                                "Transcribed locally",
+                                theme::regular(10.5),
+                                palette.dim,
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let hide = theme::icon_button(
+                                        ui,
+                                        Icon::X,
+                                        12.0,
+                                        palette.dim,
+                                        palette.text,
+                                        "Hide transcript",
+                                    );
+                                    if hide.clicked() {
+                                        actions.push(Action::DismissTranscript {
+                                            chat: view.chat.id.clone(),
+                                            message: message.id.clone(),
+                                        });
+                                    }
+                                    controls = controls.union(hide.rect);
+                                },
+                            );
+                        });
+                    })
+                    .response;
+                controls = controls.union(card_resp.rect);
+            }
+            Some(crate::transcribe::TranscriptState::Failed(err)) => {
+                let card_resp = Frame::new()
+                    .fill(palette.danger.gamma_multiply(0.10))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_max_width(width.max(140.0));
+                        theme::paragraph(ui, err, theme::regular(11.5), palette.danger);
+                        let dismiss = theme::soft_button(ui, &palette, None, "Dismiss", false);
+                        if dismiss.clicked() {
+                            actions.push(Action::DismissTranscript {
+                                chat: view.chat.id.clone(),
+                                message: message.id.clone(),
+                            });
+                        }
+                        controls = controls.union(dismiss.rect);
+                    })
+                    .response;
+                controls = controls.union(card_resp.rect);
+            }
+        }
+        // Refresh stored player controls rect so clicks on the chip/buttons aren't swallowed.
+        ui.ctx().data_mut(|data| {
+            if controls.is_positive() {
+                data.insert_temp(controls_id, controls);
+            }
+        });
+    }
     // The time and ticks share the duration's line, as on the phone. A long
     // error leaves them no room, so they keep a line of their own.
     let right = row.response.rect.right();
@@ -13154,6 +13507,161 @@ fn voice_player(
                 pos2(right, duration.center().y + 7.5),
             )
         })
+}
+
+/// Smooth Telegram-style scroll glide state for jumping between messages.
+#[derive(Clone, Debug)]
+struct JumpScroll {
+    chat: String,
+    from: f32,
+    to: f32,
+    started: f64,
+    duration: f64,
+}
+
+fn jump_scroll_id() -> egui::Id {
+    egui::Id::unique("jump-scroll-glide")
+}
+
+/// Telegram-style dissolving ghost bubble + particles for a locally deleted message.
+fn paint_deleting_ghost(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    viewport: Rect,
+    ghost: &crate::app::DeletingMessage,
+) {
+    let p = ghost.progress();
+    if p >= 1.0 {
+        return;
+    }
+    let fade = (1.0 - p).powi(2);
+    let shrink = 1.0 - 0.14 * p;
+    let remaining_h = (ghost.height * (1.0 - p * p)).max(0.0);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), remaining_h), Sense::hover());
+    let bw = (viewport.width() * 0.58).clamp(110.0, 260.0) * shrink;
+    let bh = (ghost.height * 0.72 * shrink).max(2.0);
+    let cx = if ghost.from_me {
+        row.right() - 18.0 - bw / 2.0
+    } else {
+        row.left() + 18.0 + bw / 2.0
+    };
+    let rect = Rect::from_center_size(pos2(cx, row.center().y), vec2(bw, bh));
+    let base = if ghost.from_me {
+        palette.bubble_out
+    } else {
+        palette.bubble_in
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(12), base.gamma_multiply(fade));
+    // Deterministic dust particles drifting outward as the bubble dissolves.
+    for i in 0..16u32 {
+        let seed = i
+            .wrapping_mul(2_654_435_761)
+            .wrapping_add(ghost.id.len() as u32);
+        let fx = ((seed & 0xff) as f32) / 255.0;
+        let fy = (((seed >> 8) & 0xff) as f32) / 255.0;
+        let vx = (((seed >> 16) & 0xff) as f32 / 255.0 - 0.5) * 44.0;
+        let vy = -12.0 - fy * 34.0;
+        let origin = pos2(
+            rect.left() + fx * rect.width(),
+            rect.top() + fy * rect.height(),
+        );
+        let pos = origin + vec2(vx * p, vy * p);
+        let radius = (1.6 + (1.0 - p) * 2.2) * (0.6 + 0.5 * ((i % 3) as f32) * 0.5);
+        ui.painter().circle_filled(
+            pos,
+            radius,
+            base.lerp_to_gamma(palette.accent, 0.25)
+                .gamma_multiply(fade * 0.9),
+        );
+    }
+    crate::motion::request_frame(ui.ctx());
+}
+
+/// Paints the Telegram-style flying voice bubble (on send) or shrinking/trash
+/// collapse (on discard) right above the composer.
+fn paint_voice_anim(app: &mut App, ui: &egui::Ui, chat: &str, composer_rect: Rect) {
+    let Some(anim) = app.voice_anim.as_ref().filter(|a| a.chat == chat) else {
+        return;
+    };
+    let p = anim.progress();
+    if p >= 1.0 {
+        app.voice_anim = None;
+        return;
+    }
+    let palette = app.palette;
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("voice-anim-overlay"),
+    ));
+    let ease = 1.0 - (1.0 - p).powi(3);
+    match anim.kind {
+        crate::app::VoiceAnimKind::Send => {
+            let start = composer_rect;
+            let w = (start.width() * (1.0 - 0.25 * ease)).max(120.0);
+            let h = start.height().min(48.0);
+            let dy = -92.0 * ease;
+            let dx = (start.width() - w) * 0.5 * ease;
+            let rect = Rect::from_min_size(pos2(start.left() + dx, start.top() + dy), vec2(w, h));
+            let fade = 1.0 - (p * p);
+            let fill = palette
+                .bubble_out
+                .lerp_to_gamma(palette.accent, 0.35 * (1.0 - ease));
+            painter.rect_filled(rect, CornerRadius::same(18), fill.gamma_multiply(fade));
+            // Compact waveform bars gliding upward inside the flying pill.
+            let bars = anim.levels.len().clamp(12, 28);
+            let step = (rect.width() - 48.0).max(20.0) / bars as f32;
+            for i in 0..bars {
+                let level = anim
+                    .levels
+                    .get(anim.levels.len().saturating_sub(bars) + i)
+                    .copied()
+                    .unwrap_or(0.25);
+                let bh = 3.0 + (level * 4.0).min(1.0) * 18.0 * (1.0 - 0.3 * p);
+                let x = rect.left() + 24.0 + i as f32 * step;
+                painter.rect_filled(
+                    Rect::from_center_size(pos2(x, rect.center().y), vec2(2.0, bh)),
+                    1.0,
+                    palette.on_accent.gamma_multiply(fade * 0.9),
+                );
+            }
+        }
+        crate::app::VoiceAnimKind::Discard => {
+            let target = pos2(composer_rect.left() + 24.0, composer_rect.center().y);
+            let fade = 1.0 - p;
+            let scale = (1.0 - ease * 0.85).max(0.08);
+            let w = composer_rect.width() * scale;
+            let h = composer_rect.height().min(44.0) * (0.4 + 0.6 * scale);
+            let cx = egui::lerp(composer_rect.center().x..=target.x, ease);
+            let rect = Rect::from_center_size(pos2(cx, target.y), vec2(w, h));
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(18),
+                palette.danger.gamma_multiply(fade * 0.28),
+            );
+            // Bouncing trash burst circle & sparks.
+            let pop = 1.0 + (p * std::f32::consts::PI).sin() * 0.35;
+            painter.circle_filled(
+                target,
+                16.0 * pop,
+                palette.danger.gamma_multiply(fade * 0.22),
+            );
+            theme::paint_icon(
+                ui,
+                Icon::Trash,
+                Rect::from_center_size(target, Vec2::splat(18.0 * pop)),
+                18.0 * pop,
+                palette.danger.gamma_multiply(fade.max(0.0)),
+            );
+            for i in 0..8u32 {
+                let angle = i as f32 * std::f32::consts::TAU / 8.0;
+                let dist = 12.0 + ease * 24.0;
+                let pt = target + vec2(angle.cos() * dist, angle.sin() * dist);
+                painter.circle_filled(pt, 2.2 * fade, palette.danger.gamma_multiply(fade * 0.75));
+            }
+        }
+    }
+    crate::motion::request_frame(ui.ctx());
 }
 
 /// Voice-recording controls and live waveform.
@@ -15116,6 +15624,7 @@ END:VCARD"
             account_receipts_off: false,
             copy_rows: Some(app.copy_rows.as_ref()),
             download_progress: None,
+            transcripts: &app.transcripts,
             selecting: false,
             motion_playing: None,
             starred: None,

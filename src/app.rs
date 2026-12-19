@@ -925,6 +925,16 @@ pub struct App {
     pub cursor_followed: Option<(ChatId, String)>,
     /// One-shot: scroll the open chat's current message into view.
     pub reveal_cursor: bool,
+    /// Active Telegram-style voice send/discard animation.
+    pub voice_anim: Option<VoiceAnim>,
+    /// Recently deleted messages fading/dissolving out of the open chat.
+    pub deleting_messages: Vec<DeletingMessage>,
+    /// Messages recently revoked ("Delete for everyone") pulsing briefly.
+    pub revoking_messages: Vec<(ChatId, String, Instant)>,
+    /// In-memory local Whisper transcriptions keyed by `(chat, message)`.
+    pub transcripts: HashMap<(ChatId, String), crate::transcribe::TranscriptState>,
+    transcribe_tx: std::sync::mpsc::Sender<crate::transcribe::Update>,
+    transcribe_rx: std::sync::mpsc::Receiver<crate::transcribe::Update>,
     /// Whether the open chat's message list had keyboard focus in the last
     /// frame drawn. Actions cannot see egui focus, so the list records it.
     pub messages_focused: bool,
@@ -1087,6 +1097,58 @@ pub struct App {
 }
 
 /// A message that flashes after a jump to it, as WhatsApp does.
+/// What kind of voice-note animation is currently playing in the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceAnimKind {
+    Send,
+    Discard,
+}
+
+/// Snapshot of a recording strip animating into a sent message or the trash.
+#[derive(Clone, Debug)]
+pub struct VoiceAnim {
+    pub kind: VoiceAnimKind,
+    pub chat: ChatId,
+    pub elapsed_secs: f32,
+    pub levels: Vec<f32>,
+    pub started: Instant,
+}
+
+impl VoiceAnim {
+    pub const DURATION: f32 = 0.36;
+
+    pub fn progress(&self) -> f32 {
+        (self.started.elapsed().as_secs_f32() / Self::DURATION).clamp(0.0, 1.0)
+    }
+
+    pub fn done(&self) -> bool {
+        self.started.elapsed().as_secs_f32() >= Self::DURATION
+    }
+}
+
+/// A message recently deleted locally that dissolves out with particles.
+#[derive(Clone, Debug)]
+pub struct DeletingMessage {
+    pub chat: ChatId,
+    pub id: String,
+    pub after_id: Option<String>,
+    pub from_me: bool,
+    pub height: f32,
+    pub started: Instant,
+}
+
+impl DeletingMessage {
+    pub const DURATION: f32 = 0.38;
+
+    pub fn progress(&self) -> f32 {
+        (self.started.elapsed().as_secs_f32() / Self::DURATION).clamp(0.0, 1.0)
+    }
+
+    pub fn done(&self) -> bool {
+        self.started.elapsed().as_secs_f32() >= Self::DURATION
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct JumpHighlight {
     pub chat: ChatId,
@@ -1671,12 +1733,14 @@ impl App {
             .unwrap_or_else(|| match settings.theme {
                 ThemeChoice::Light => Palette::light(),
                 ThemeChoice::Messages => Palette::messages(),
+                ThemeChoice::Glass => Palette::liquid_dark(),
                 _ => Palette::dark(),
             });
         let locale = crate::i18n::resolve(settings.interface_language);
         // With a password set, ZapFast starts locked.
         let app_lock = crate::app_lock::AppLock::new(settings.app_lock_hash.is_some());
         let tray_lockable = settings.app_lock_hash.is_some();
+        let (transcribe_tx, transcribe_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             dirs,
             settings,
@@ -1874,6 +1938,12 @@ impl App {
             message_cursor: HashMap::new(),
             cursor_followed: None,
             reveal_cursor: false,
+            voice_anim: None,
+            deleting_messages: Vec::new(),
+            revoking_messages: Vec::new(),
+            transcripts: HashMap::new(),
+            transcribe_tx,
+            transcribe_rx,
             messages_focused: false,
             focus_messages: false,
             list_focus_deferred: None,
@@ -5123,8 +5193,38 @@ impl App {
                     }
                     self.message_cursor.insert(chat.clone(), neighbour);
                 }
+                let deleting_snapshot = if live && self.open_chat.as_deref() == Some(chat.as_str())
+                {
+                    self.conversations.get(&chat).and_then(|conversation| {
+                        let at = conversation
+                            .messages
+                            .iter()
+                            .position(|message| message.id == id)?;
+                        let msg = &conversation.messages[at];
+                        let after_id = at
+                            .checked_sub(1)
+                            .and_then(|idx| conversation.messages.get(idx))
+                            .map(|prev| prev.id.clone());
+                        Some(DeletingMessage {
+                            chat: chat.clone(),
+                            id: id.clone(),
+                            after_id,
+                            from_me: msg.from_me,
+                            height: 52.0,
+                            started: Instant::now(),
+                        })
+                    })
+                } else {
+                    None
+                };
                 if let Some(conversation) = self.conversations.get_mut(&chat) {
                     conversation.messages.retain(|message| message.id != id);
+                }
+                if let Some(snapshot) = deleting_snapshot {
+                    if self.deleting_messages.len() >= 12 {
+                        self.deleting_messages.remove(0);
+                    }
+                    self.deleting_messages.push(snapshot);
                 }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
                     self.editing = None;
@@ -8062,8 +8162,23 @@ impl App {
             && let Some(theme) = self.custom_themes.find(filename)
             && self.settings.custom_theme_cache.as_ref() != Some(theme)
         {
-            self.settings.custom_theme_cache = Some(theme.clone());
-            changed = true;
+            // Keep studio extras (liquid glass, gradient, rounded bubbles) when
+            // the cache already holds this filename with richer settings.
+            let keeps_studio = self
+                .settings
+                .custom_theme_cache
+                .as_ref()
+                .is_some_and(|cached| {
+                    cached.filename == *filename
+                        && (cached.palette.glass
+                            || cached.palette.rounded_bubbles
+                            || cached.palette.bubble_out_end.is_some()
+                            || cached.palette.bubble_radius.is_some())
+                });
+            if !keeps_studio {
+                self.settings.custom_theme_cache = Some(theme.clone());
+                changed = true;
+            }
         }
         if self.custom_themes.follows_omarchy() {
             if let Some(theme) = self.custom_themes.system_theme()
@@ -8085,8 +8200,10 @@ impl App {
             || match self.settings.theme {
                 ThemeChoice::Dark => egui::ThemePreference::Dark,
                 ThemeChoice::Light => egui::ThemePreference::Light,
-                // Messages follows the system's appearance, as Messages does.
-                ThemeChoice::System | ThemeChoice::Messages => egui::ThemePreference::System,
+                // Messages and Liquid Glass follow the system's appearance.
+                ThemeChoice::System | ThemeChoice::Messages | ThemeChoice::Glass => {
+                    egui::ThemePreference::System
+                }
             },
             |palette| {
                 if palette.dark {
@@ -8135,6 +8252,12 @@ impl App {
                     Palette::messages()
                 } else {
                     Palette::messages_light()
+                }
+            } else if self.settings.theme == ThemeChoice::Glass {
+                if dark {
+                    Palette::liquid_dark()
+                } else {
+                    Palette::liquid_light()
                 }
             } else if dark {
                 Palette::dark()
@@ -9477,6 +9600,11 @@ impl App {
                 {
                     message.content = Content::Revoked;
                 }
+                if self.revoking_messages.len() >= 12 {
+                    self.revoking_messages.remove(0);
+                }
+                self.revoking_messages
+                    .push((chat.clone(), id.clone(), Instant::now()));
                 self.prune_selection();
                 self.forget_star(&chat, &id);
                 self.backend.send(Command::Revoke { chat, id });
@@ -9737,10 +9865,36 @@ impl App {
                 }
             }
             Action::CancelRecording => {
-                self.recording = None;
+                if let Some(recorder) = self.recording.take()
+                    && let Some(chat) = self.open_chat.clone()
+                {
+                    self.voice_anim = Some(VoiceAnim {
+                        kind: VoiceAnimKind::Discard,
+                        chat,
+                        elapsed_secs: recorder.elapsed().as_secs_f32(),
+                        levels: recorder.levels(),
+                        started: Instant::now(),
+                    });
+                }
                 self.refocus_composer(ctx);
             }
             Action::SendRecording => {
+                if let Some(recorder) = self.recording.as_ref()
+                    && let Some(chat) = self.open_chat.clone()
+                {
+                    let elapsed_secs = recorder.elapsed().as_secs_f32();
+                    self.voice_anim = Some(VoiceAnim {
+                        kind: if elapsed_secs < 0.5 {
+                            VoiceAnimKind::Discard
+                        } else {
+                            VoiceAnimKind::Send
+                        },
+                        chat,
+                        elapsed_secs,
+                        levels: recorder.levels(),
+                        started: Instant::now(),
+                    });
+                }
                 self.send_recording();
                 self.refocus_composer(ctx);
             }
@@ -10841,12 +10995,97 @@ impl App {
                 self.mark_settings_dirty();
             }
             Action::SetCustomTheme(filename) => {
-                if let Some(theme) = self.custom_themes.find(&filename) {
+                let disk_palette =
+                    std::fs::read_to_string(self.dirs.config.join("themes").join(&filename))
+                        .ok()
+                        .and_then(|json| serde_json::from_str::<Palette>(&json).ok());
+                if let Some(palette) = disk_palette {
+                    self.settings.custom_theme_cache = Some(theme::CustomTheme {
+                        filename: filename.clone(),
+                        palette,
+                    });
+                    self.settings.custom_theme = Some(filename);
+                    self.mark_settings_dirty();
+                    self.apply_theme(ctx);
+                } else if let Some(theme) = self.custom_themes.find(&filename) {
                     self.settings.custom_theme_cache = Some(theme.clone());
                     self.settings.custom_theme = Some(filename);
                     self.mark_settings_dirty();
                     self.apply_theme(ctx);
                 }
+            }
+            Action::SaveCustomTheme { name, palette } => {
+                let filename = crate::ui::theme_editor::sanitize_filename(&name);
+                let dir = self.dirs.config.join("themes");
+                if std::fs::create_dir_all(&dir).is_ok()
+                    && let Ok(json) = serde_json::to_string_pretty(&palette)
+                {
+                    let _ = std::fs::write(dir.join(&filename), json);
+                }
+                self.settings.custom_theme_cache = Some(theme::CustomTheme {
+                    filename: filename.clone(),
+                    palette,
+                });
+                self.settings.custom_theme = Some(filename);
+                self.mark_settings_dirty();
+                self.load_custom_themes();
+                self.apply_theme(ctx);
+                self.toast(format!("Saved theme “{}”", name));
+            }
+            Action::TranscribeVoice {
+                chat,
+                message,
+                path,
+            } => {
+                let key = (chat.clone(), message.clone());
+                if matches!(
+                    self.transcripts.get(&key),
+                    Some(
+                        crate::transcribe::TranscriptState::Running
+                            | crate::transcribe::TranscriptState::DownloadingModel { .. }
+                    )
+                ) {
+                    return;
+                }
+                if let Some(model) = crate::transcribe::find_model(&self.dirs.state) {
+                    self.transcripts
+                        .insert(key, crate::transcribe::TranscriptState::Running);
+                    let waker = self.waker.clone();
+                    crate::transcribe::spawn_transcribe(
+                        chat,
+                        message,
+                        path,
+                        model,
+                        self.transcribe_tx.clone(),
+                        move || waker.wake(),
+                    );
+                } else {
+                    self.transcripts
+                        .insert(key, crate::transcribe::TranscriptState::NeedsModel);
+                }
+            }
+            Action::DownloadWhisperModel {
+                chat,
+                message,
+                path,
+            } => {
+                let key = (chat.clone(), message.clone());
+                self.transcripts.insert(
+                    key,
+                    crate::transcribe::TranscriptState::DownloadingModel { progress: 0.0 },
+                );
+                let waker = self.waker.clone();
+                crate::transcribe::spawn_download_and_transcribe(
+                    chat,
+                    message,
+                    path,
+                    self.dirs.state.clone(),
+                    self.transcribe_tx.clone(),
+                    move || waker.wake(),
+                );
+            }
+            Action::DismissTranscript { chat, message } => {
+                self.transcripts.remove(&(chat, message));
             }
             Action::SetWallpaperColor(color) => {
                 if self.palette.dark {
@@ -11742,6 +11981,10 @@ impl App {
         self.actions.extend(crate::macos::drain(self.window_hidden));
         self.handle_control_commands();
         self.poll_custom_themes();
+        while let Ok(update) = self.transcribe_rx.try_recv() {
+            self.transcripts
+                .insert((update.chat, update.message), update.state);
+        }
         let wallpaper = self.account().settings.wallpaper_image.clone();
         self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         self.handle_notification_opens();

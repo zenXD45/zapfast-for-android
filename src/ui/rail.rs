@@ -126,7 +126,12 @@ impl Destination {
             Self::Starred => app.page == Page::Chats && app.show_starred && !every,
             Self::Archived => chats && app.show_archived,
             Self::Locked => chats && app.locked_folder_open(),
-            Self::Settings => matches!(app.page, Page::Settings | Page::Wallpaper),
+            Self::Settings => {
+                matches!(
+                    app.page,
+                    Page::Settings | Page::Wallpaper | Page::ThemeEditor
+                )
+            }
         }
     }
 
@@ -363,18 +368,36 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
 /// live in the header's top-right More menu.
 pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    let bar_fill = if palette.glass {
+        egui::Color32::TRANSPARENT
+    } else {
+        palette.rail()
+    };
     let panel = egui::Panel::bottom("chat-bottom-bar")
         .resizable(false)
         .exact_size(BOTTOM_HEIGHT)
         .show_separator_line(false)
-        .frame(Frame::new().fill(palette.rail()).inner_margin(Margin::ZERO));
+        .frame(Frame::new().fill(bar_fill).inner_margin(Margin::ZERO));
     let response = panel.show(ui, |ui| {
         let full = ui.max_rect();
+        if palette.glass {
+            let tint = if palette.dark {
+                palette.panel.gamma_multiply(0.55)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 145)
+            };
+            ui.painter()
+                .add(super::glass::liquid_shape(full, 0.0, tint, palette.dark));
+        }
         // Hairline separating the bar from the scrolling list above it.
         ui.painter().rect_filled(
             Rect::from_min_size(full.min, vec2(full.width(), 1.0)),
             0.0,
-            palette.outline,
+            if palette.glass && palette.dark {
+                egui::Color32::from_white_alpha(30)
+            } else {
+                palette.outline
+            },
         );
         let tabs = [
             BottomTab::Chats,

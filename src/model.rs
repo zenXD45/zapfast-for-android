@@ -2226,6 +2226,7 @@ pub enum Page {
     Communities,
     Settings,
     Wallpaper,
+    ThemeEditor,
 }
 
 /// One status update in the account's status feed. Statuses live for 24
@@ -3652,6 +3653,24 @@ pub enum Action {
     SetCustomTitlebar(bool),
     SetInterfaceLanguage(Option<crate::i18n::Locale>),
     SetCustomTheme(String),
+    SaveCustomTheme {
+        name: String,
+        palette: crate::theme::Palette,
+    },
+    TranscribeVoice {
+        chat: ChatId,
+        message: String,
+        path: PathBuf,
+    },
+    DownloadWhisperModel {
+        chat: ChatId,
+        message: String,
+        path: PathBuf,
+    },
+    DismissTranscript {
+        chat: ChatId,
+        message: String,
+    },
     SetWallpaperColor(crate::settings::WallpaperColor),
     SetWallpaperDoodles(bool),
     /// Asks for an image to use as the chat wallpaper.

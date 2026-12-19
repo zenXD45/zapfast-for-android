@@ -50,6 +50,21 @@ elif [[ -z "${CARGO_APK_RELEASE_KEYSTORE:-}" ]]; then
 fi
 export CARGO_APK_RELEASE_KEYSTORE="$key"
 export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$password"
+# Cross-compile whisper.cpp (whisper-rs-sys) for arm64-v8a using CMake's
+# built-in Android mode so it doesn't fall back to android.toolchain.cmake's
+# armeabi-v7a default when whisper-rs-sys skips forwarding ANDROID_ABI.
+if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
+    unset CMAKE_TOOLCHAIN_FILE_aarch64_linux_android CMAKE_TOOLCHAIN_FILE
+    export CMAKE_SYSTEM_NAME=Android
+    export CMAKE_SYSTEM_PROCESSOR=aarch64
+    export CMAKE_SYSTEM_VERSION=26
+    export CMAKE_ANDROID_ARCH_ABI=arm64-v8a
+    export CMAKE_ANDROID_NDK="$ANDROID_NDK_HOME"
+    export CMAKE_ANDROID_STL_TYPE=c++_static
+    export CMAKE_POLICY_VERSION_MINIMUM=3.5
+    export GGML_OPENMP=OFF
+    export GGML_NATIVE=OFF
+fi
 (cd "$here" && cargo apk build "${cargo_flags[@]}" --lib)
 
 # cargo-apk cannot declare an application provider, and opening a received

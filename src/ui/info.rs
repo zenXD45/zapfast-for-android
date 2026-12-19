@@ -340,17 +340,78 @@ fn overview(app: &mut App, ui: &mut egui::Ui, id: &str, overlay: bool) {
         (Icon::X, crate::i18n::gettext(app.locale, "Close"))
     };
     header(app, ui, icon, &close, &title, Action::CloseInfo, false);
+    let palette = app.palette;
     egui::ScrollArea::vertical()
         .id_salt(("chat-info", id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let bg = ui.max_rect();
+            ui.painter().rect_filled(bg, 0.0, palette.window);
             Frame::new()
-                .inner_margin(Margin::symmetric(MARGIN as i8, 12))
+                .inner_margin(Margin::symmetric(MARGIN.max(12.0) as i8, 12))
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.spacing_mut().item_spacing.y = 10.0;
                     identity(app, ui, &shown, overlay);
                 });
         });
+}
+
+/// Telegram-style grouped rounded surface card used across the profile view.
+fn profile_card(ui: &mut egui::Ui, palette: &theme::Palette, add: impl FnOnce(&mut egui::Ui)) {
+    Frame::new()
+        .fill(palette.panel)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+/// Subtle hue-derived gradient banner painted behind the profile hero avatar.
+fn hero_banner_shape(palette: &theme::Palette, card: Rect, id: &str) -> egui::Shape {
+    let hue = (id.bytes().fold(0u32, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(u32::from(b))
+    }) % 360) as f32;
+    let tint = palette.avatar(hue);
+    let top_color = tint
+        .lerp_to_gamma(palette.accent, 0.25)
+        .gamma_multiply(if palette.dark { 0.42 } else { 0.28 });
+    let banner_h = (card.height() * 0.54).clamp(78.0, 140.0);
+    let corner = 18.0;
+    let top_rect = Rect::from_min_max(card.min, pos2(card.right(), card.top() + banner_h));
+    let mut shapes = vec![
+        egui::Shape::rect_filled(card, CornerRadius::same(corner as u8), palette.panel),
+        egui::Shape::rect_filled(
+            top_rect,
+            CornerRadius {
+                nw: corner as u8,
+                ne: corner as u8,
+                sw: 0,
+                se: 0,
+            },
+            top_color,
+        ),
+    ];
+    // Smooth fade into the card background below the upper band.
+    let fade_top = card.top() + banner_h * 0.45;
+    let fade_bot = card.top() + banner_h + 2.0;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(pos2(card.left(), fade_top), Color32::TRANSPARENT);
+    mesh.colored_vertex(pos2(card.right(), fade_top), Color32::TRANSPARENT);
+    mesh.colored_vertex(pos2(card.right(), fade_bot), palette.panel);
+    mesh.colored_vertex(pos2(card.left(), fade_bot), palette.panel);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    shapes.push(egui::Shape::mesh(mesh));
+    shapes.push(egui::Shape::rect_stroke(
+        card,
+        CornerRadius::same(corner as u8),
+        Stroke::new(1.0, palette.outline),
+        egui::StrokeKind::Inside,
+    ));
+    egui::Shape::Vec(shapes)
 }
 
 /// Opens a profile picture in the image viewer. It belongs to no message, so
@@ -385,314 +446,353 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     let group_editable = shown.can_edit_info && !saving;
     let mut renaming = app.group_name_edit.take().filter(|_| group_editable);
     let mut group_action = None;
-    ui.vertical_centered(|ui| {
-        if group_editable {
-            group_action = group_photo(app, ui, name, id, photo, picture.as_deref());
-        } else if let Some(picture) = picture.as_deref() {
-            let label = crate::i18n::gettext(app.locale, "View photo");
-            if widgets::clickable_avatar(ui, &palette, name, id, photo, Some(picture), &label)
-                .tab_stop(Stop::InfoControl(PHOTO_STOP))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(label.as_ref())
-                .clicked()
-            {
-                app.actions.push(view_photo(picture));
-            }
-        } else {
-            widgets::avatar(ui, &palette, name, id, photo, None);
-        }
-        ui.add_space(6.0);
-        if let Some(draft) = renaming.as_mut() {
-            match group_name_field(app, ui, draft) {
-                Some(true) => {
-                    let typed = draft.trim();
-                    // An empty or unchanged name closes the editor and sends nothing.
-                    group_action = Some(if typed.is_empty() || typed == shown.subject {
-                        Action::CloseGroupName
-                    } else {
-                        Action::SetGroupName {
-                            chat: id.to_owned(),
-                            name: typed.to_owned(),
+    let hero_frame = Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(Margin::symmetric(14, 16));
+    let banner_slot = ui.painter().add(egui::Shape::Noop);
+    let hero_rect = hero_frame
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                if group_editable {
+                    group_action = group_photo(app, ui, name, id, photo, picture.as_deref());
+                } else if let Some(picture) = picture.as_deref() {
+                    let label = crate::i18n::gettext(app.locale, "View photo");
+                    if widgets::clickable_avatar(
+                        ui,
+                        &palette,
+                        name,
+                        id,
+                        photo,
+                        Some(picture),
+                        &label,
+                    )
+                    .tab_stop(Stop::InfoControl(PHOTO_STOP))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(label.as_ref())
+                    .clicked()
+                    {
+                        app.actions.push(view_photo(picture));
+                    }
+                } else {
+                    widgets::avatar(ui, &palette, name, id, photo, None);
+                }
+                ui.add_space(6.0);
+                if let Some(draft) = renaming.as_mut() {
+                    match group_name_field(app, ui, draft) {
+                        Some(true) => {
+                            let typed = draft.trim();
+                            // An empty or unchanged name closes the editor and sends nothing.
+                            group_action = Some(if typed.is_empty() || typed == shown.subject {
+                                Action::CloseGroupName
+                            } else {
+                                Action::SetGroupName {
+                                    chat: id.to_owned(),
+                                    name: typed.to_owned(),
+                                }
+                            });
+                        }
+                        Some(false) => group_action = Some(Action::CloseGroupName),
+                        None => {}
+                    }
+                } else if group_editable {
+                    let edit = crate::i18n::gettext(app.locale, "Edit group name");
+                    // Center the name and its pencil together.
+                    let button = 15.0 + 12.0;
+                    let spacing = ui.spacing().item_spacing.x;
+                    let available = ui.available_width();
+                    let text_width = widgets::line(
+                        ui,
+                        name,
+                        theme::bold(19.0),
+                        palette.text,
+                        (available - button - spacing).max(40.0),
+                        1,
+                    )
+                    .size()
+                    .x;
+                    ui.horizontal(|ui| {
+                        ui.add_space(((available - text_width - spacing - button) / 2.0).max(0.0));
+                        ui.allocate_ui(vec2(text_width + 1.0, 30.0), |ui| {
+                            widgets::selectable_rich_text(
+                                ui,
+                                name,
+                                theme::bold(19.0),
+                                palette.text,
+                            );
+                        });
+                        let pencil = theme::icon_button(
+                            ui,
+                            Icon::Pencil,
+                            15.0,
+                            palette.secondary,
+                            palette.text,
+                            &edit,
+                        )
+                        .tab_stop(Stop::InfoControl(PENCIL_STOP));
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(group_name_button_id(), pencil.rect));
+                        if pencil.clicked() {
+                            // The field appears next frame; egui keeps a focus
+                            // request that long.
+                            ui.memory_mut(|memory| memory.request_focus(group_name_field_id()));
+                            // An unnamed group starts empty rather than from its
+                            // members' summary, the title `chat_title` falls back to.
+                            let unnamed = shown.subject.trim().is_empty()
+                                || (shown.subject == "Group" && !shown.subject_known);
+                            group_action = Some(Action::EditGroupName(if unnamed {
+                                String::new()
+                            } else {
+                                shown.subject.clone()
+                            }));
                         }
                     });
-                }
-                Some(false) => group_action = Some(Action::CloseGroupName),
-                None => {}
-            }
-        } else if group_editable {
-            let edit = crate::i18n::gettext(app.locale, "Edit group name");
-            // Center the name and its pencil together.
-            let button = 15.0 + 12.0;
-            let spacing = ui.spacing().item_spacing.x;
-            let available = ui.available_width();
-            let text_width = widgets::line(
-                ui,
-                name,
-                theme::bold(19.0),
-                palette.text,
-                (available - button - spacing).max(40.0),
-                1,
-            )
-            .size()
-            .x;
-            ui.horizontal(|ui| {
-                ui.add_space(((available - text_width - spacing - button) / 2.0).max(0.0));
-                ui.allocate_ui(vec2(text_width + 1.0, 30.0), |ui| {
-                    widgets::selectable_rich_text(ui, name, theme::bold(19.0), palette.text);
-                });
-                let pencil = theme::icon_button(
-                    ui,
-                    Icon::Pencil,
-                    15.0,
-                    palette.secondary,
-                    palette.text,
-                    &edit,
-                )
-                .tab_stop(Stop::InfoControl(PENCIL_STOP));
-                ui.ctx()
-                    .data_mut(|data| data.insert_temp(group_name_button_id(), pencil.rect));
-                if pencil.clicked() {
-                    // The field appears next frame; egui keeps a focus
-                    // request that long.
-                    ui.memory_mut(|memory| memory.request_focus(group_name_field_id()));
-                    // An unnamed group starts empty rather than from its
-                    // members' summary, the title `chat_title` falls back to.
-                    let unnamed = shown.subject.trim().is_empty()
-                        || (shown.subject == "Group" && !shown.subject_known);
-                    group_action = Some(Action::EditGroupName(if unnamed {
-                        String::new()
-                    } else {
-                        shown.subject.clone()
-                    }));
-                }
-            });
-        } else if let Some((first, last)) = editing.as_mut() {
-            let mut submit = false;
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 288.0).max(0.0) / 2.0);
-                let name_field = |ui: &mut egui::Ui, buffer: &mut String, salt: &str, hint| {
-                    let format = egui::TextFormat::simple(theme::semibold(15.0), palette.text);
-                    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
-                        crate::bidi::layout_field(ui, text.as_str(), &format)
-                    };
-                    let align = if crate::bidi::base_rtl(buffer) {
-                        Align::RIGHT
-                    } else {
-                        Align::LEFT
-                    };
-                    let field = Frame::new()
-                        .fill(palette.surface)
-                        .corner_radius(CornerRadius::same(theme::RADIUS))
-                        .inner_margin(Margin::symmetric(10, 5))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(buffer)
-                                    .id(egui::Id::unique(salt))
-                                    .hint_text(
-                                        egui::RichText::new(hint)
-                                            .color(palette.dim)
-                                            .font(theme::semibold(15.0)),
-                                    )
-                                    .font(theme::semibold(15.0))
-                                    .text_color(palette.text)
-                                    .frame(Frame::NONE)
-                                    .desired_width(108.0)
-                                    .align(egui::Align2([align, egui::Align::TOP]))
-                                    .layouter(&mut layouter),
-                            )
-                        });
-                    theme::focus_outline(
-                        ui,
-                        field.inner.id,
-                        field.response.rect,
-                        f32::from(theme::RADIUS),
-                    );
-                    field.inner
-                };
-                let first_hint = crate::i18n::gettext(locale, "First name");
-                let last_hint = crate::i18n::gettext(locale, "Surname");
-                let first_field = name_field(ui, first, "contact-first", first_hint.as_ref());
-                let last_field = name_field(ui, last, "contact-last", last_hint.as_ref());
-                if ui.memory(|memory| memory.focused().is_none()) {
-                    first_field.request_focus();
-                }
-                submit = (first_field.lost_focus() || last_field.lost_focus())
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if theme::icon_button(
-                    ui,
-                    Icon::Check,
-                    18.0,
-                    palette.secondary,
-                    palette.accent,
-                    &crate::i18n::gettext(locale, "Save name (Enter)"),
-                )
-                .tab_stop(Stop::InfoControl(NAME_CHECK_STOP))
-                .clicked()
-                {
-                    submit = true;
-                }
-            });
-            if submit && !(first.trim().is_empty() && last.trim().is_empty()) {
-                saved = Some((first.trim().to_owned(), last.trim().to_owned()));
-            }
-        } else {
-            widgets::selectable_rich_text(ui, name, theme::bold(19.0), palette.text);
-        }
-        if let Some(phone) = &shown.phone {
-            theme::selectable_text(
-                ui,
-                crate::util::phone(phone),
-                theme::regular(13.5),
-                palette.secondary,
-            );
-        }
-        if saving {
-            theme::text(
-                ui,
-                crate::i18n::gettext(app.locale, "Saving…"),
-                theme::regular(12.5),
-                palette.dim,
-            );
-        }
-        if shown.group && shown.members > 0 {
-            theme::text(
-                ui,
-                crate::i18n::ngettext(app.locale, "{} member", "{} members", shown.members as u32)
-                    .replace("{}", &shown.members.to_string()),
-                theme::regular(13.5),
-                palette.secondary,
-            );
-        }
-        if let Some(presence) = app.presence.get(id) {
-            let status = if presence.online {
-                "online".to_owned()
-            } else if let Some(seen) = presence.last_seen {
-                crate::util::last_seen(app.locale, seen)
-            } else {
-                String::new()
-            };
-            if !status.is_empty() {
-                theme::text(ui, status, theme::regular(12.5), palette.dim);
-            }
-        }
-        if let Some(until) = shown.muted_until {
-            let muted = if until == 0 {
-                crate::i18n::gettext(locale, "Muted").into_owned()
-            } else {
-                crate::i18n::gettext(locale, "Muted until {}")
-                    .replace("{}", &crate::util::chat_stamp(locale, until))
-            };
-            theme::text(ui, muted, theme::regular(12.5), palette.secondary);
-        }
-        // Keep a known timer visible even when the group's permissions make
-        // it read-only. An editable chat with no known timer still offers the
-        // choice without guessing "Off". Record the marker every frame so a
-        // hidden row cannot leave the previous chat's value behind.
-        let eligible = shown.has_chat && !shown.channel && !shown.left;
-        let changeable = eligible && (!shown.group || shown.can_edit_info);
-        let showable = eligible && (changeable || shown.timer.is_some());
-        let label = shown.timer.clone().unwrap_or_else(|| {
-            crate::i18n::gettext(app.locale, "Disappearing messages").into_owned()
-        });
-        ui.ctx().data_mut(|data| {
-            data.insert_temp(
-                super::dialogs::disappearing_timer_id(),
-                showable.then(|| super::dialogs::TimerRow {
-                    text: label.clone(),
-                    rect: Rect::NOTHING,
-                }),
-            )
-        });
-        if showable {
-            let text = label.as_str();
-            // A hover highlight painted under the row: the placeholder is
-            // added first and filled in once the row's rect is known.
-            let painter = ui.painter().clone();
-            let highlight = painter.add(egui::Shape::Noop);
-            let drawn = super::dialogs::disappearing_timer_row(ui, &palette, text);
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(super::dialogs::disappearing_timer_id(), Some(drawn.clone()))
-            });
-            let saving = app.timer_saving.contains(id);
-            let can_change = changeable && !saving;
-            let response = ui.interact(
-                drawn.rect.expand2(vec2(8.0, 4.0)),
-                egui::Id::unique(("disappearing-timer-control", id)),
-                if can_change {
-                    Sense::click()
+                } else if let Some((first, last)) = editing.as_mut() {
+                    let mut submit = false;
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() - 288.0).max(0.0) / 2.0);
+                        let name_field =
+                            |ui: &mut egui::Ui, buffer: &mut String, salt: &str, hint| {
+                                let format =
+                                    egui::TextFormat::simple(theme::semibold(15.0), palette.text);
+                                let mut layouter =
+                                    |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+                                        crate::bidi::layout_field(ui, text.as_str(), &format)
+                                    };
+                                let align = if crate::bidi::base_rtl(buffer) {
+                                    Align::RIGHT
+                                } else {
+                                    Align::LEFT
+                                };
+                                let field = Frame::new()
+                                    .fill(palette.surface)
+                                    .corner_radius(CornerRadius::same(theme::RADIUS))
+                                    .inner_margin(Margin::symmetric(10, 5))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(buffer)
+                                                .id(egui::Id::unique(salt))
+                                                .hint_text(
+                                                    egui::RichText::new(hint)
+                                                        .color(palette.dim)
+                                                        .font(theme::semibold(15.0)),
+                                                )
+                                                .font(theme::semibold(15.0))
+                                                .text_color(palette.text)
+                                                .frame(Frame::NONE)
+                                                .desired_width(108.0)
+                                                .align(egui::Align2([align, egui::Align::TOP]))
+                                                .layouter(&mut layouter),
+                                        )
+                                    });
+                                theme::focus_outline(
+                                    ui,
+                                    field.inner.id,
+                                    field.response.rect,
+                                    f32::from(theme::RADIUS),
+                                );
+                                field.inner
+                            };
+                        let first_hint = crate::i18n::gettext(locale, "First name");
+                        let last_hint = crate::i18n::gettext(locale, "Surname");
+                        let first_field =
+                            name_field(ui, first, "contact-first", first_hint.as_ref());
+                        let last_field = name_field(ui, last, "contact-last", last_hint.as_ref());
+                        if ui.memory(|memory| memory.focused().is_none()) {
+                            first_field.request_focus();
+                        }
+                        submit = (first_field.lost_focus() || last_field.lost_focus())
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        if theme::icon_button(
+                            ui,
+                            Icon::Check,
+                            18.0,
+                            palette.secondary,
+                            palette.accent,
+                            &crate::i18n::gettext(locale, "Save name (Enter)"),
+                        )
+                        .tab_stop(Stop::InfoControl(NAME_CHECK_STOP))
+                        .clicked()
+                        {
+                            submit = true;
+                        }
+                    });
+                    if submit && !(first.trim().is_empty() && last.trim().is_empty()) {
+                        saved = Some((first.trim().to_owned(), last.trim().to_owned()));
+                    }
                 } else {
-                    Sense::hover()
-                },
-            );
-            let response = if can_change {
-                response.tab_stop(Stop::InfoControl(TIMER_STOP))
-            } else {
-                response
-            };
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_change, text));
-            // Keyboard focus shows the same way the media row's does.
-            theme::reveal_focus(&response);
-            theme::focus_outline(ui, response.id, drawn.rect.expand2(vec2(8.0, 4.0)), 6.0);
-            // A clickable row reads as one: the pointer changes over it and a
-            // soft fill appears behind it. The placeholder was added before
-            // the row, so the fill stays under its icon and text.
-            if can_change && response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                painter.set(
-                    highlight,
-                    egui::Shape::rect_filled(
-                        drawn.rect.expand2(vec2(8.0, 4.0)),
-                        6.0,
-                        palette.surface_hover,
-                    ),
-                );
-            }
-            // Demo/test: hold this menu open for a screenshot.
-            #[cfg(any(test, feature = "demo"))]
-            if can_change && app.open_timer_menu.as_deref() == Some(id) {
-                egui::Popup::open_id(ui.ctx(), response.id.with("popup"));
-            }
-            let choices = [
-                (0, crate::i18n::gettext(app.locale, "Off")),
-                (86_400, crate::i18n::gettext(app.locale, "24 hours")),
-                (604_800, crate::i18n::gettext(app.locale, "7 days")),
-                (7_776_000, crate::i18n::gettext(app.locale, "90 days")),
-            ];
-            let mut selected = None;
-            let menu_id = response.id.with("popup");
-            if !can_change {
-                egui::Popup::close_id(ui.ctx(), menu_id);
-            }
-            fastframe_ui::Menu::new().id(menu_id).show(&response, |ui| {
-                for (seconds, label) in &choices {
-                    if super::menu::item_enabled(
+                    widgets::selectable_rich_text(ui, name, theme::bold(19.0), palette.text);
+                }
+                if let Some(phone) = &shown.phone {
+                    theme::selectable_text(
                         ui,
-                        (shown.timer_seconds == Some(*seconds)).then_some(Icon::Check),
-                        label,
-                        can_change,
-                    ) {
-                        selected = Some(*seconds);
+                        crate::util::phone(phone),
+                        theme::regular(13.5),
+                        palette.secondary,
+                    );
+                }
+                if saving {
+                    theme::text(
+                        ui,
+                        crate::i18n::gettext(app.locale, "Saving…"),
+                        theme::regular(12.5),
+                        palette.dim,
+                    );
+                }
+                if shown.group && shown.members > 0 {
+                    theme::text(
+                        ui,
+                        crate::i18n::ngettext(
+                            app.locale,
+                            "{} member",
+                            "{} members",
+                            shown.members as u32,
+                        )
+                        .replace("{}", &shown.members.to_string()),
+                        theme::regular(13.5),
+                        palette.secondary,
+                    );
+                }
+                if let Some(presence) = app.presence.get(id) {
+                    let status = if presence.online {
+                        "online".to_owned()
+                    } else if let Some(seen) = presence.last_seen {
+                        crate::util::last_seen(app.locale, seen)
+                    } else {
+                        String::new()
+                    };
+                    if !status.is_empty() {
+                        theme::text(ui, status, theme::regular(12.5), palette.dim);
+                    }
+                }
+                if let Some(until) = shown.muted_until {
+                    let muted = if until == 0 {
+                        crate::i18n::gettext(locale, "Muted").into_owned()
+                    } else {
+                        crate::i18n::gettext(locale, "Muted until {}")
+                            .replace("{}", &crate::util::chat_stamp(locale, until))
+                    };
+                    theme::text(ui, muted, theme::regular(12.5), palette.secondary);
+                }
+                // Keep a known timer visible even when the group's permissions make
+                // it read-only. An editable chat with no known timer still offers the
+                // choice without guessing "Off". Record the marker every frame so a
+                // hidden row cannot leave the previous chat's value behind.
+                let eligible = shown.has_chat && !shown.channel && !shown.left;
+                let changeable = eligible && (!shown.group || shown.can_edit_info);
+                let showable = eligible && (changeable || shown.timer.is_some());
+                let label = shown.timer.clone().unwrap_or_else(|| {
+                    crate::i18n::gettext(app.locale, "Disappearing messages").into_owned()
+                });
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        super::dialogs::disappearing_timer_id(),
+                        showable.then(|| super::dialogs::TimerRow {
+                            text: label.clone(),
+                            rect: Rect::NOTHING,
+                        }),
+                    )
+                });
+                if showable {
+                    let text = label.as_str();
+                    // A hover highlight painted under the row: the placeholder is
+                    // added first and filled in once the row's rect is known.
+                    let painter = ui.painter().clone();
+                    let highlight = painter.add(egui::Shape::Noop);
+                    let drawn = super::dialogs::disappearing_timer_row(ui, &palette, text);
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(
+                            super::dialogs::disappearing_timer_id(),
+                            Some(drawn.clone()),
+                        )
+                    });
+                    let saving = app.timer_saving.contains(id);
+                    let can_change = changeable && !saving;
+                    let response = ui.interact(
+                        drawn.rect.expand2(vec2(8.0, 4.0)),
+                        egui::Id::unique(("disappearing-timer-control", id)),
+                        if can_change {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    let response = if can_change {
+                        response.tab_stop(Stop::InfoControl(TIMER_STOP))
+                    } else {
+                        response
+                    };
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, can_change, text)
+                    });
+                    // Keyboard focus shows the same way the media row's does.
+                    theme::reveal_focus(&response);
+                    theme::focus_outline(ui, response.id, drawn.rect.expand2(vec2(8.0, 4.0)), 6.0);
+                    // A clickable row reads as one: the pointer changes over it and a
+                    // soft fill appears behind it. The placeholder was added before
+                    // the row, so the fill stays under its icon and text.
+                    if can_change && response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        painter.set(
+                            highlight,
+                            egui::Shape::rect_filled(
+                                drawn.rect.expand2(vec2(8.0, 4.0)),
+                                6.0,
+                                palette.surface_hover,
+                            ),
+                        );
+                    }
+                    // Demo/test: hold this menu open for a screenshot.
+                    #[cfg(any(test, feature = "demo"))]
+                    if can_change && app.open_timer_menu.as_deref() == Some(id) {
+                        egui::Popup::open_id(ui.ctx(), response.id.with("popup"));
+                    }
+                    let choices = [
+                        (0, crate::i18n::gettext(app.locale, "Off")),
+                        (86_400, crate::i18n::gettext(app.locale, "24 hours")),
+                        (604_800, crate::i18n::gettext(app.locale, "7 days")),
+                        (7_776_000, crate::i18n::gettext(app.locale, "90 days")),
+                    ];
+                    let mut selected = None;
+                    let menu_id = response.id.with("popup");
+                    if !can_change {
+                        egui::Popup::close_id(ui.ctx(), menu_id);
+                    }
+                    fastframe_ui::Menu::new().id(menu_id).show(&response, |ui| {
+                        for (seconds, label) in &choices {
+                            if super::menu::item_enabled(
+                                ui,
+                                (shown.timer_seconds == Some(*seconds)).then_some(Icon::Check),
+                                label,
+                                can_change,
+                            ) {
+                                selected = Some(*seconds);
+                            }
+                        }
+                    });
+                    if let Some(seconds) = selected {
+                        app.actions.push(Action::SetDisappearingTimer {
+                            chat: id.to_owned(),
+                            seconds,
+                        });
+                    }
+                    // Both direct and group changes disable the row while waiting.
+                    if saving {
+                        theme::text(
+                            ui,
+                            crate::i18n::gettext(app.locale, "Saving…"),
+                            theme::regular(12.5),
+                            palette.dim,
+                        );
                     }
                 }
             });
-            if let Some(seconds) = selected {
-                app.actions.push(Action::SetDisappearingTimer {
-                    chat: id.to_owned(),
-                    seconds,
-                });
-            }
-            // Both direct and group changes disable the row while waiting.
-            if saving {
-                theme::text(
-                    ui,
-                    crate::i18n::gettext(app.locale, "Saving…"),
-                    theme::regular(12.5),
-                    palette.dim,
-                );
-            }
-        }
-    });
+        })
+        .response
+        .rect;
+    // Draw the subtle gradient wash across the top of the hero card behind the avatar.
+    ui.painter()
+        .set(banner_slot, hero_banner_shape(&palette, hero_rect, id));
     if let Some((first, last)) = saved {
         editing = None;
         app.actions.push(Action::SaveContact {
@@ -708,67 +808,69 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     }
     ui.add_space(4.0);
     actions(app, ui, shown, mine, editable);
-    ui.vertical_centered(|ui| super::blocking::button(app, ui, id, Stop::InfoControl(BLOCK_STOP)));
     let describing = app.group_description_edit.take().filter(|_| group_editable);
     if let Some(mut draft) = describing {
-        ui.add_space(8.0);
-        match group_description_field(app, ui, &mut draft) {
-            Some(true) => app.actions.push(Action::SetGroupDescription {
-                chat: id.to_owned(),
-                description: draft,
-            }),
-            Some(false) => app.actions.push(Action::CloseGroupDescription),
-            None => app.group_description_edit = Some(draft),
-        }
-    } else if group_editable && shown.description.is_none() {
-        ui.add_space(8.0);
-        let add = crate::i18n::gettext(app.locale, "Add group description");
-        if widgets::menu_item(ui, &palette, Some(Icon::Pencil), add.as_ref()) {
-            app.actions
-                .push(Action::EditGroupDescription(String::new()));
-        }
-    } else if let Some(description) = shown.description.as_deref() {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            theme::text(
-                ui,
-                crate::i18n::gettext(app.locale, "Description"),
-                theme::medium(12.5),
-                palette.secondary,
-            );
-            if group_editable
-                && theme::icon_button(
-                    ui,
-                    Icon::Pencil,
-                    15.0,
-                    palette.secondary,
-                    palette.text,
-                    &crate::i18n::gettext(app.locale, "Edit group description"),
-                )
-                .clicked()
-            {
-                app.actions
-                    .push(Action::EditGroupDescription(description.to_owned()));
+        profile_card(ui, &palette, |ui| {
+            match group_description_field(app, ui, &mut draft) {
+                Some(true) => app.actions.push(Action::SetGroupDescription {
+                    chat: id.to_owned(),
+                    description: draft,
+                }),
+                Some(false) => app.actions.push(Action::CloseGroupDescription),
+                None => app.group_description_edit = Some(draft),
             }
         });
-        ui.add_space(4.0);
-        // A long description shows its first lines and Read more, which
-        // opens the rest in place, so the media and the members stay close
-        // under it without a scroll of its own inside the panel's.
-        let lines = (!app.info_expanded.description).then_some(DESCRIPTION_LINES);
-        let (url, clamped) = linked_text(ui, &palette, description, 13.5, lines);
-        if let Some(url) = url {
-            app.actions.push(Action::OpenUrl(url));
-        }
-        if clamped {
-            let label = crate::i18n::gettext(app.locale, "Read more");
-            let more = text_link(ui, &palette, &label, READ_MORE_STOP);
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(read_more_id(), more.rect));
-            if more.clicked() {
-                app.info_expanded.description = true;
+    } else if group_editable && shown.description.is_none() {
+        profile_card(ui, &palette, |ui| {
+            let add = crate::i18n::gettext(app.locale, "Add group description");
+            if widgets::menu_item(ui, &palette, Some(Icon::Pencil), add.as_ref()) {
+                app.actions
+                    .push(Action::EditGroupDescription(String::new()));
             }
-        }
+        });
+    } else if let Some(description) = shown.description.as_deref() {
+        profile_card(ui, &palette, |ui| {
+            ui.horizontal(|ui| {
+                theme::text(
+                    ui,
+                    crate::i18n::gettext(app.locale, "Description"),
+                    theme::medium(12.5),
+                    palette.secondary,
+                );
+                if group_editable
+                    && theme::icon_button(
+                        ui,
+                        Icon::Pencil,
+                        15.0,
+                        palette.secondary,
+                        palette.text,
+                        &crate::i18n::gettext(app.locale, "Edit group description"),
+                    )
+                    .clicked()
+                {
+                    app.actions
+                        .push(Action::EditGroupDescription(description.to_owned()));
+                }
+            });
+            ui.add_space(4.0);
+            // A long description shows its first lines and Read more, which
+            // opens the rest in place, so the media and the members stay close
+            // under it without a scroll of its own inside the panel's.
+            let lines = (!app.info_expanded.description).then_some(DESCRIPTION_LINES);
+            let (url, clamped) = linked_text(ui, &palette, description, 13.5, lines);
+            if let Some(url) = url {
+                app.actions.push(Action::OpenUrl(url));
+            }
+            if clamped {
+                let label = crate::i18n::gettext(app.locale, "Read more");
+                let more = text_link(ui, &palette, &label, READ_MORE_STOP);
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(read_more_id(), more.rect));
+                if more.clicked() {
+                    app.info_expanded.description = true;
+                }
+            }
+        });
     }
     // A locked chat's media stays in the locked folder: the section is not
     // there, rather than empty.
@@ -776,48 +878,58 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
         && let Some(community) = app.community_of_chat(&chat_snapshot).cloned()
     {
         let is_announcements = app.is_community_announcements(&chat_snapshot);
-        super::communities::info_section(app, ui, &community, id, is_announcements);
+        profile_card(ui, &palette, |ui| {
+            super::communities::info_section(app, ui, &community, id, is_announcements);
+        });
     }
     if app.info_media_allowed() {
-        ui.add_space(8.0);
-        media_row(app, ui, id, overlay);
+        profile_card(ui, &palette, |ui| {
+            media_row(app, ui, id, overlay);
+        });
     }
     // Our own details, under either of our ids, share no groups with us.
     if !shown.group && !shown.channel && !app.our_ids().contains(&id) {
         let groups = groups_in_common(app, id);
         if !groups.is_empty() {
-            ui.add_space(8.0);
-            common_groups(app, ui, &groups);
+            profile_card(ui, &palette, |ui| {
+                common_groups(app, ui, &groups);
+            });
         }
     }
     if shown.can_manage {
-        ui.add_space(4.0);
-        let label = crate::i18n::gettext(app.locale, "Group permissions");
-        let response = nav_row(app, ui, Icon::Shield, &label, PERMISSIONS_STOP);
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(permissions_row_id(), response.rect));
-        if response.clicked() {
-            app.actions.push(Action::ShowInfo(InfoView::Permissions));
-        }
+        profile_card(ui, &palette, |ui| {
+            let label = crate::i18n::gettext(app.locale, "Group permissions");
+            let response = nav_row(app, ui, Icon::Shield, &label, PERMISSIONS_STOP);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(permissions_row_id(), response.rect));
+            if response.clicked() {
+                app.actions.push(Action::ShowInfo(InfoView::Permissions));
+            }
+        });
     }
     if shown.group && shown.members > 0 {
-        ui.add_space(8.0);
-        members(app, ui, shown);
+        profile_card(ui, &palette, |ui| {
+            members(app, ui, shown);
+        });
     }
-    if shown.can_leave {
-        ui.add_space(8.0);
-        let leave_label = if shown.channel {
-            crate::i18n::gettext(app.locale, "Leave channel")
-        } else {
-            crate::i18n::gettext(app.locale, "Leave group")
-        };
-        ui.vertical_centered(|ui| {
-            if super::dialogs::danger_button(ui, app, leave_label.as_ref())
-                .tab_stop(Stop::InfoControl(LEAVE_STOP))
-                .clicked()
-            {
-                leave = true;
-            }
+    if !mine || shown.can_leave {
+        profile_card(ui, &palette, |ui| {
+            ui.vertical_centered(|ui| {
+                super::blocking::button(app, ui, id, Stop::InfoControl(BLOCK_STOP));
+                if shown.can_leave {
+                    let leave_label = if shown.channel {
+                        crate::i18n::gettext(app.locale, "Leave channel")
+                    } else {
+                        crate::i18n::gettext(app.locale, "Leave group")
+                    };
+                    if super::dialogs::danger_button(ui, app, leave_label.as_ref())
+                        .tab_stop(Stop::InfoControl(LEAVE_STOP))
+                        .clicked()
+                    {
+                        leave = true;
+                    }
+                }
+            });
         });
     }
     if leave {
@@ -916,34 +1028,58 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
             ],
         ));
     }
-    let spacing = ui.spacing().item_spacing.x;
+    let spacing = 8.0;
     let available = ui.available_width();
+    let per_row = buttons.len().clamp(1, 4);
     let mut fired: Option<Vec<Action>> = None;
     let mut start = 0;
     while start < buttons.len() {
-        // Fit and center as many buttons as each row allows.
-        let mut end = start;
-        let mut total = 0.0;
-        while end < buttons.len() {
-            let width = theme::soft_button_width(ui, &buttons[end].1, true);
-            let grown = if end == start {
-                width
-            } else {
-                total + spacing + width
-            };
-            if end > start && grown > available {
-                break;
-            }
-            total = grown;
-            end += 1;
-        }
+        let end = (start + per_row).min(buttons.len());
+        let count = (end - start) as f32;
+        let tile_w = ((available - spacing * (count - 1.0)) / count).clamp(64.0, 128.0);
+        let total = tile_w * count + spacing * (count - 1.0);
         ui.horizontal(|ui| {
-            ui.add_space((available - total).max(0.0) / 2.0);
+            ui.spacing_mut().item_spacing.x = spacing;
+            ui.add_space(((available - total) / 2.0).max(0.0));
             for (index, (icon, label, actions)) in buttons[start..end].iter().enumerate() {
-                if theme::soft_button(ui, &palette, Some(*icon), label, false)
+                let (rect, response) = ui.allocate_exact_size(vec2(tile_w, 56.0), Sense::click());
+                let response = response
                     .tab_stop(Stop::InfoControl(ACTION_STOP + (start + index) as u8))
-                    .clicked()
-                {
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                theme::reveal_focus(&response);
+                theme::focus_outline(ui, response.id, rect, 14.0);
+                let fill = if response.hovered() {
+                    palette.surface_hover
+                } else {
+                    palette.panel
+                };
+                ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(14),
+                    Stroke::new(1.0, palette.outline),
+                    egui::StrokeKind::Inside,
+                );
+                let icon_rect = Rect::from_center_size(
+                    pos2(rect.center().x, rect.top() + 20.0),
+                    Vec2::splat(18.0),
+                );
+                theme::paint_icon(ui, *icon, icon_rect, 18.0, palette.accent);
+                let text = widgets::line(
+                    ui,
+                    label,
+                    theme::medium(11.0),
+                    palette.text,
+                    tile_w - 10.0,
+                    1,
+                );
+                text.paint(
+                    ui,
+                    pos2(rect.center().x - text.size().x / 2.0, rect.bottom() - 21.0),
+                    palette.text,
+                );
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                if response.clicked() {
                     fired = Some(actions.clone());
                 }
             }

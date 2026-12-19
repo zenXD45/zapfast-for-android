@@ -109,7 +109,37 @@ public class MainActivity extends NativeActivity {
                     if (handleCtrlShortcut(event)) {
                         return true;
                     }
+                    int code = event.getKeyCode();
+                    int action = event.getAction();
+                    if (code == KeyEvent.KEYCODE_DEL || code == KeyEvent.KEYCODE_FORWARD_DEL) {
+                        if (action == KeyEvent.ACTION_DOWN) {
+                            onCtrlShortcut(code == KeyEvent.KEYCODE_DEL ? '\b' : 127);
+                        }
+                        return true;
+                    }
                     return super.sendKeyEvent(event);
+                }
+
+                @Override
+                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    if (beforeLength == 1 && afterLength == 0) {
+                        onCtrlShortcut('\b');
+                        return true;
+                    }
+                    if (beforeLength == 0 && afterLength == 1) {
+                        onCtrlShortcut(127);
+                        return true;
+                    }
+                    if (beforeLength > 0 || afterLength > 0) {
+                        for (int i = 0; i < Math.min(beforeLength, 64); i++) {
+                            onCtrlShortcut('\b');
+                        }
+                        for (int i = 0; i < Math.min(afterLength, 64); i++) {
+                            onCtrlShortcut(127);
+                        }
+                        return true;
+                    }
+                    return super.deleteSurroundingText(beforeLength, afterLength);
                 }
 
                 @Override

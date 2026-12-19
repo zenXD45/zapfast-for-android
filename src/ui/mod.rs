@@ -31,6 +31,7 @@ pub mod picker;
 pub mod polls;
 pub mod rail;
 pub mod settings;
+pub mod theme_editor;
 pub mod update;
 pub mod updates;
 mod viewfinder;
@@ -146,7 +147,7 @@ fn list_pane_only(app: &App) -> bool {
         Page::Calls => app.current_chat().is_none() || !app.call_picked(),
         Page::Updates => app.status_viewer.is_none() && !app.status_composing,
         Page::Communities => app.current_chat().is_none() && app.selected_community.is_none(),
-        Page::Settings | Page::Wallpaper => false,
+        Page::Settings | Page::Wallpaper | Page::ThemeEditor => false,
     }
 }
 
@@ -217,6 +218,7 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
                     communities::show(app, ui);
                 }
                 Page::Wallpaper => settings::wallpaper_show(app, ui),
+                Page::ThemeEditor => theme_editor::show(app, ui),
             }
         });
     if let Some(region) = search_overlay {
