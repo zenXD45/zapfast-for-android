@@ -1740,6 +1740,9 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     }
                     None => app.reply_to = None,
                 }
+            } else {
+                ui.ctx()
+                    .data_mut(|data| data.remove::<(String, f64)>(reply_strip_anim_id()));
             }
             // Nearest the pill, under a reply. A caption goes without one.
             if app.pending.is_empty() && app.recording.is_none() {
@@ -2663,38 +2666,68 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
         app.display_name_or(&quoted.sender, quoted.sender_name.as_deref())
     };
     let summary = markup::plain(&quoted.summary_in(app.locale), &app.mention_list(quoted));
-    let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
-        ui.set_width(ui.available_width().max(0.0));
-        ui.horizontal(|ui| {
-            let (bar, _) = ui.allocate_exact_size(vec2(3.0, 34.0), Sense::hover());
-            ui.painter().rect_filled(bar, 2.0, palette.accent);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.set_max_width((ui.available_width() - 40.0).max(0.0));
-                widgets::rich_text(
-                    ui,
-                    &crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who),
-                    theme::semibold(12.5),
-                    palette.accent,
-                );
-                widgets::rich_text(ui, &summary, theme::regular(12.5), palette.secondary);
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::icon_button(
-                    ui,
-                    Icon::X,
-                    16.0,
-                    palette.secondary,
-                    palette.text,
-                    crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
-                )
-                .clicked()
-                {
-                    app.actions.push(Action::CancelReply);
-                }
-            });
+    let now = ui.input(|input| input.time);
+    let anim_id = reply_strip_anim_id();
+    let start = ui
+        .ctx()
+        .data_mut(|data| match data.get_temp::<(String, f64)>(anim_id) {
+            Some((id, since)) if id == quoted.id => since,
+            _ => {
+                data.insert_temp(anim_id, (quoted.id.clone(), now));
+                now
+            }
         });
-    });
+    let progress = reply_strip_progress(now - start);
+    if progress < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    let slide_y = (1.0 - progress) * REPLY_STRIP_SLIDE_OFFSET;
+    let strip = ui
+        .with_visual_transform(
+            egui::emath::TSTransform::from_translation(vec2(0.0, slide_y)),
+            |ui| {
+                ui.multiply_opacity(progress);
+                widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+                    ui.set_width(ui.available_width().max(0.0));
+                    ui.horizontal(|ui| {
+                        let (bar, _) = ui.allocate_exact_size(vec2(3.0, 34.0), Sense::hover());
+                        ui.painter().rect_filled(bar, 2.0, palette.accent);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.set_max_width((ui.available_width() - 40.0).max(0.0));
+                            widgets::rich_text(
+                                ui,
+                                &crate::i18n::gettext(app.locale, "Replying to {who}")
+                                    .replace("{who}", &who),
+                                theme::semibold(12.5),
+                                palette.accent,
+                            );
+                            widgets::rich_text(
+                                ui,
+                                &summary,
+                                theme::regular(12.5),
+                                palette.secondary,
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if theme::icon_button(
+                                ui,
+                                Icon::X,
+                                16.0,
+                                palette.secondary,
+                                palette.text,
+                                crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
+                            )
+                            .clicked()
+                            {
+                                app.actions.push(Action::CancelReply);
+                            }
+                        });
+                    });
+                })
+            },
+        )
+        .inner;
     ui.ctx()
         .data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
     strip_gap(ui);
@@ -2804,6 +2837,215 @@ pub(crate) fn suggestion_list_id() -> egui::Id {
 /// Where the reply strip was drawn, for layout tests.
 pub(crate) fn reply_strip_id() -> egui::Id {
     egui::Id::unique("reply-strip")
+}
+
+/// Where the reply strip's slide-in animation state lives.
+fn reply_strip_anim_id() -> egui::Id {
+    egui::Id::unique("reply-strip-anim")
+}
+
+/// How long the reply strip takes to slide up into place.
+const REPLY_STRIP_SLIDE_SECONDS: f64 = 0.16;
+/// How far below its resting spot the reply strip begins its slide.
+const REPLY_STRIP_SLIDE_OFFSET: f32 = 14.0;
+
+/// Eased 0..=1 progress for the reply strip slide-in animation.
+fn reply_strip_progress(elapsed: f64) -> f32 {
+    if elapsed <= 0.0 {
+        return 0.0;
+    }
+    let t = (elapsed / REPLY_STRIP_SLIDE_SECONDS).clamp(0.0, 1.0) as f32;
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// How far a finger must move before swipe-to-reply decides between sliding and scrolling.
+const SWIPE_LOCK_SLOP: f32 = 10.0;
+/// Horizontal distance that triggers a reply on release.
+const SWIPE_THRESHOLD: f32 = 56.0;
+/// Asymptotic visual cap while dragging past the threshold.
+const SWIPE_MAX_OFFSET: f32 = 78.0;
+/// Duration of the spring-back return after releasing a swiped bubble.
+const SWIPE_RETURN_SECONDS: f64 = 0.18;
+
+/// Maps raw rightward drag distance to a rubber-banded bubble translation.
+fn swipe_drag_offset(dx: f32) -> f32 {
+    if dx <= 0.0 {
+        return 0.0;
+    }
+    if dx <= SWIPE_THRESHOLD {
+        return dx;
+    }
+    SWIPE_THRESHOLD
+        + (SWIPE_MAX_OFFSET - SWIPE_THRESHOLD) * (1.0 - (-((dx - SWIPE_THRESHOLD) / 40.0)).exp())
+}
+
+/// Remaining horizontal offset while a released bubble springs back to rest.
+fn swipe_spring_offset(from: f32, elapsed: f64) -> f32 {
+    if from <= 0.0 || elapsed >= SWIPE_RETURN_SECONDS {
+        return 0.0;
+    }
+    let t = (elapsed / SWIPE_RETURN_SECONDS).clamp(0.0, 1.0) as f32;
+    let eased = 1.0 - (1.0 - t).powi(3);
+    from * (1.0 - eased)
+}
+
+/// Normalized 0..=1 progress of the reply badge reveal.
+fn swipe_icon_progress(offset: f32) -> f32 {
+    (offset / SWIPE_THRESHOLD).clamp(0.0, 1.0)
+}
+
+/// Pointer snapshot for one frame of swipe-to-reply tracking.
+#[derive(Clone, Copy, Debug)]
+struct SwipePointer {
+    pressed: bool,
+    down: bool,
+    released: bool,
+    pos: Option<egui::Pos2>,
+}
+
+/// Tracks the active swipe-to-reply gesture and spring-back animation for a chat.
+#[derive(Clone, Debug, Default)]
+struct SwipeReply {
+    candidate: Option<String>,
+    origin: Option<egui::Pos2>,
+    locked: bool,
+    cancelled: bool,
+    active: Option<String>,
+    offset: f32,
+    returning: Option<(f64, f32)>,
+    triggered: bool,
+}
+
+impl SwipeReply {
+    fn id(chat: &str) -> egui::Id {
+        egui::Id::unique(("swipe-reply", chat))
+    }
+
+    fn offset_for(&self, message_id: &str) -> f32 {
+        if self.active.as_deref() == Some(message_id) {
+            self.offset
+        } else {
+            0.0
+        }
+    }
+
+    fn update_pointer(
+        &mut self,
+        now: f64,
+        pointer: SwipePointer,
+        hit_message: impl FnOnce(egui::Pos2) -> Option<String>,
+        allowed: bool,
+    ) -> Option<String> {
+        if !allowed {
+            *self = Self::default();
+            return None;
+        }
+        let mut reply_to = None;
+        if pointer.pressed {
+            self.candidate = pointer.pos.and_then(hit_message);
+            self.origin = pointer.pos;
+            self.locked = false;
+            self.cancelled = false;
+            self.triggered = false;
+            if self.candidate.is_some() {
+                self.returning = None;
+                self.offset = 0.0;
+                self.active = None;
+            }
+        }
+        if pointer.down
+            && !self.cancelled
+            && let (Some(candidate), Some(origin), Some(current)) =
+                (self.candidate.as_deref(), self.origin, pointer.pos)
+        {
+            let dx = current.x - origin.x;
+            let dy = current.y - origin.y;
+            if !self.locked && (dx.abs() > SWIPE_LOCK_SLOP || dy.abs() > SWIPE_LOCK_SLOP) {
+                if dx > 0.0 && dx > dy.abs() * 1.3 {
+                    self.locked = true;
+                    self.active = Some(candidate.to_owned());
+                } else {
+                    self.cancelled = true;
+                }
+            }
+            if self.locked {
+                self.offset = swipe_drag_offset(dx);
+                self.triggered = dx >= SWIPE_THRESHOLD;
+            }
+        }
+        if pointer.released {
+            if self.locked {
+                if self.triggered {
+                    reply_to = self.active.clone();
+                }
+                if self.offset > 0.5 {
+                    self.returning = Some((now, self.offset));
+                } else {
+                    self.active = None;
+                    self.offset = 0.0;
+                }
+            }
+            self.candidate = None;
+            self.origin = None;
+            self.locked = false;
+            self.cancelled = false;
+            self.triggered = false;
+        }
+        if let Some((start, from)) = self.returning {
+            let next = swipe_spring_offset(from, now - start);
+            if next <= 0.25 {
+                self.returning = None;
+                self.active = None;
+                self.offset = 0.0;
+            } else {
+                self.offset = next;
+            }
+        }
+        reply_to
+    }
+
+    fn animating(&self) -> bool {
+        self.locked || self.returning.is_some()
+    }
+}
+
+/// Paints the circular reply badge revealed beside a swiped message bubble.
+fn paint_swipe_reply_badge(
+    ui: &egui::Ui,
+    palette: &Palette,
+    viewport: Rect,
+    bubble_rect: Rect,
+    offset: f32,
+) {
+    let progress = swipe_icon_progress(offset);
+    if progress <= 0.02 {
+        return;
+    }
+    let ready = offset >= SWIPE_THRESHOLD;
+    let base_radius = 15.0;
+    let scale = if ready { 1.10 } else { 0.5 + 0.5 * progress };
+    let radius = base_radius * scale;
+    let center_x = (bubble_rect.left() + offset - 24.0).max(viewport.left() + radius + 6.0);
+    let center = egui::pos2(center_x, bubble_rect.center().y);
+    let badge_rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+    let fill = if ready {
+        palette.accent
+    } else {
+        palette.surface.gamma_multiply(progress)
+    };
+    let stroke_color = if ready {
+        palette.accent
+    } else {
+        palette.outline.gamma_multiply(progress)
+    };
+    ui.painter()
+        .circle(center, radius, fill, egui::Stroke::new(1.0, stroke_color));
+    let icon_color = if ready {
+        palette.on_accent
+    } else {
+        palette.secondary.gamma_multiply(progress)
+    };
+    theme::paint_icon(ui, Icon::Reply, badge_rect, 15.0 * scale, icon_color);
 }
 
 /// App data needed while drawing a checked-out conversation.
@@ -3284,6 +3526,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         app.scroll_to_bottom = false;
         app.scroll_to_bottom_forced = false;
     }
+    let swipe_id = SwipeReply::id(&chat.id);
+    let mut swipe = SwipeReply::default();
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
     let mention_names = |id: &str| app.mention_name(id);
     let keyboard_navigation = std::cell::Cell::new(false);
@@ -3391,6 +3635,55 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         .filter(|jump| jump.chat == chat.id);
     let jump_since = std::cell::Cell::new(jump.as_ref().and_then(|jump| jump.since));
     let time = ui.input(|input| input.time);
+    if cfg!(target_os = "android") {
+        swipe = ui
+            .ctx()
+            .data(|data| data.get_temp::<SwipeReply>(swipe_id))
+            .unwrap_or_default();
+        let allowed = !view.selecting
+            && view.reaction.is_none()
+            && app.reaction_target.is_none()
+            && app.dialog.is_none()
+            && app.image_preview.is_none();
+        let pointer = ui.input(|input| SwipePointer {
+            pressed: input.pointer.primary_pressed(),
+            down: input.pointer.primary_down(),
+            released: input.pointer.primary_released(),
+            pos: input.pointer.interact_pos(),
+        });
+        let last_viewport = *app.selection_view.lock().unwrap_or_else(|p| p.into_inner());
+        let hit_message = |point: egui::Pos2| {
+            if !last_viewport.is_some_and(|rect| rect.contains(point)) {
+                return None;
+            }
+            let messages = &app.conversations.get(&chat.id)?.messages;
+            ui.ctx().data(|data| {
+                messages
+                    .iter()
+                    .filter(|message| {
+                        !matches!(
+                            message.content,
+                            Content::Revoked
+                                | Content::Call { .. }
+                                | Content::DisappearingTimer { .. }
+                        )
+                    })
+                    .find(|message| {
+                        data.get_temp::<Rect>(bubble_id(&chat.id, &message.id).with("rect"))
+                            .is_some_and(|rect| rect.y_range().contains(point.y))
+                    })
+                    .map(|message| message.id.clone())
+            })
+        };
+        if let Some(reply_id) = swipe.update_pointer(time, pointer, hit_message, allowed) {
+            actions.push(Action::Reply(reply_id));
+        }
+        if swipe.animating() {
+            ui.ctx().request_repaint();
+        }
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(swipe_id, swipe.clone()));
+    }
     // Do not animate programmatic scrolling. Pending animations can delay a
     // later request to reach the end. Keyboard page, Home, and End scrolls
     // ease by applying small instant steps each frame instead (`KeyScroll`).
@@ -3604,7 +3897,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 && view.reaction.is_none()
                 && !(text_selection.is_some() && drag_frame),
         )
-        .scroll_source(if view.reaction.is_some() {
+        .scroll_source(if view.reaction.is_some() || swipe.locked {
             egui::scroll_area::ScrollSource::NONE
         } else {
             Default::default()
@@ -3928,6 +4221,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 let band = selection.as_ref().map(|_| {
                                     (ui.painter().add(egui::Shape::Noop), ui.cursor().top())
                                 });
+                                let swipe_offset = swipe.offset_for(&message.id);
                                 let response = if selection.is_some() {
                                     ui.horizontal_top(|ui| {
                                         ui.add_space(SELECT_GUTTER);
@@ -3948,6 +4242,39 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         .inner
                                     })
                                     .inner
+                                } else if swipe_offset > 0.5 {
+                                    let drawn = ui
+                                        .with_visual_transform(
+                                            egui::emath::TSTransform::from_translation(vec2(
+                                                swipe_offset,
+                                                0.0,
+                                            )),
+                                            |ui| {
+                                                bubble(
+                                                    ui,
+                                                    &view,
+                                                    message,
+                                                    album,
+                                                    RunPlace {
+                                                        show_sender,
+                                                        show_avatar,
+                                                        tailed,
+                                                    },
+                                                    &mut actions,
+                                                )
+                                            },
+                                        )
+                                        .inner;
+                                    if let Some(bubble_response) = &drawn {
+                                        paint_swipe_reply_badge(
+                                            ui,
+                                            &palette,
+                                            viewport,
+                                            bubble_response.rect,
+                                            swipe_offset,
+                                        );
+                                    }
+                                    drawn
                                 } else {
                                     bubble(
                                         ui,
@@ -15239,4 +15566,171 @@ fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
             app.locale,
             "The recipient can open this photo only once, on their phone.",
         ))
+}
+
+#[cfg(test)]
+mod swipe_reply_tests {
+    use super::*;
+
+    #[test]
+    fn drag_offset_rubber_bands_past_threshold() {
+        assert_eq!(swipe_drag_offset(-20.0), 0.0);
+        assert_eq!(swipe_drag_offset(0.0), 0.0);
+        assert!((swipe_drag_offset(32.0) - 32.0).abs() < 0.001);
+        assert!((swipe_drag_offset(SWIPE_THRESHOLD) - SWIPE_THRESHOLD).abs() < 0.001);
+        let past = swipe_drag_offset(SWIPE_THRESHOLD + 60.0);
+        assert!(past > SWIPE_THRESHOLD && past < SWIPE_MAX_OFFSET);
+        let far = swipe_drag_offset(SWIPE_THRESHOLD + 400.0);
+        assert!(far > past && far <= SWIPE_MAX_OFFSET);
+    }
+
+    #[test]
+    fn swipe_triggers_reply_and_springs_back_on_release() {
+        let mut swipe = SwipeReply::default();
+        let origin = egui::pos2(100.0, 200.0);
+        let hit = |_: egui::Pos2| Some("m1".to_owned());
+
+        // Press on message m1.
+        assert_eq!(
+            swipe.update_pointer(
+                1.0,
+                SwipePointer {
+                    pressed: true,
+                    down: true,
+                    released: false,
+                    pos: Some(origin),
+                },
+                hit,
+                true,
+            ),
+            None
+        );
+        // Drag past threshold to the right.
+        let dragged = egui::pos2(origin.x + SWIPE_THRESHOLD + 12.0, origin.y + 4.0);
+        assert_eq!(
+            swipe.update_pointer(
+                1.05,
+                SwipePointer {
+                    pressed: false,
+                    down: true,
+                    released: false,
+                    pos: Some(dragged),
+                },
+                hit,
+                true,
+            ),
+            None
+        );
+        assert!(swipe.locked);
+        assert!(swipe.offset_for("m1") > SWIPE_THRESHOLD);
+        assert_eq!(swipe.offset_for("m2"), 0.0);
+        assert_eq!(swipe_icon_progress(swipe.offset_for("m1")), 1.0);
+
+        // Release triggers reply and begins spring-back.
+        assert_eq!(
+            swipe.update_pointer(
+                1.10,
+                SwipePointer {
+                    pressed: false,
+                    down: false,
+                    released: true,
+                    pos: Some(dragged),
+                },
+                hit,
+                true,
+            ),
+            Some("m1".to_owned())
+        );
+        assert!(!swipe.locked);
+        assert!(swipe.returning.is_some());
+        let start_offset = swipe.offset_for("m1");
+        assert!(start_offset > SWIPE_THRESHOLD);
+
+        // Mid-return eases toward 0; past duration resets to 0.
+        swipe.update_pointer(
+            1.10 + SWIPE_RETURN_SECONDS / 2.0,
+            SwipePointer {
+                pressed: false,
+                down: false,
+                released: false,
+                pos: None,
+            },
+            hit,
+            true,
+        );
+        let mid = swipe.offset_for("m1");
+        assert!(mid > 0.0 && mid < start_offset);
+        swipe.update_pointer(
+            1.10 + SWIPE_RETURN_SECONDS + 0.01,
+            SwipePointer {
+                pressed: false,
+                down: false,
+                released: false,
+                pos: None,
+            },
+            hit,
+            true,
+        );
+        assert_eq!(swipe.offset_for("m1"), 0.0);
+        assert!(!swipe.animating());
+    }
+
+    #[test]
+    fn vertical_drag_cancels_swipe_so_scrolling_wins() {
+        let mut swipe = SwipeReply::default();
+        let origin = egui::pos2(100.0, 200.0);
+        let hit = |_: egui::Pos2| Some("m1".to_owned());
+
+        swipe.update_pointer(
+            1.0,
+            SwipePointer {
+                pressed: true,
+                down: true,
+                released: false,
+                pos: Some(origin),
+            },
+            hit,
+            true,
+        );
+        swipe.update_pointer(
+            1.02,
+            SwipePointer {
+                pressed: false,
+                down: true,
+                released: false,
+                pos: Some(egui::pos2(origin.x + 6.0, origin.y - 24.0)),
+            },
+            hit,
+            true,
+        );
+        assert!(!swipe.locked);
+        assert!(swipe.cancelled);
+        // Even dragging far right later in the same gesture stays cancelled.
+        let reply = swipe.update_pointer(
+            1.08,
+            SwipePointer {
+                pressed: false,
+                down: false,
+                released: true,
+                pos: Some(egui::pos2(origin.x + 120.0, origin.y - 24.0)),
+            },
+            hit,
+            true,
+        );
+        assert_eq!(reply, None);
+        assert_eq!(swipe.offset_for("m1"), 0.0);
+    }
+
+    #[test]
+    fn reply_strip_progress_eases_from_zero_to_one() {
+        assert_eq!(reply_strip_progress(-0.1), 0.0);
+        assert_eq!(reply_strip_progress(0.0), 0.0);
+        let mid = reply_strip_progress(REPLY_STRIP_SLIDE_SECONDS / 2.0);
+        assert!(
+            mid > 0.5 && mid < 1.0,
+            "ease-out should pass halfway early: {mid}"
+        );
+        assert_eq!(reply_strip_progress(REPLY_STRIP_SLIDE_SECONDS), 1.0);
+        assert_eq!(reply_strip_progress(1.0), 1.0);
+    }
 }

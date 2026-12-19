@@ -18,6 +18,12 @@ use super::widgets;
 
 /// Width of the rail, on every platform.
 pub const WIDTH: f32 = 52.0;
+/// Height of the bottom navigation bar used on Android.
+pub const BOTTOM_HEIGHT: f32 = 64.0;
+/// Pill behind the active icon in the bottom navigation bar.
+const BOTTOM_PILL: Vec2 = vec2(48.0, 28.0);
+/// Width reserved for our own avatar at the trailing end of the bottom bar.
+const BOTTOM_AVATAR_SLOT: f32 = 48.0;
 /// Height of the cell that holds the button bringing the chat list back.
 const CELL: f32 = 48.0;
 /// The lit square behind a destination's icon.
@@ -302,6 +308,272 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     if hidden {
         widgets::paint_edge_beside(ui, &palette, rect);
     }
+}
+
+/// The navigation bar along the bottom of the screen on Android. Keeps the
+/// primary tabs, a More menu for secondary folders and Settings, and our own
+/// avatar (account switcher) within thumb reach.
+pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let panel = egui::Panel::bottom("chat-bottom-bar")
+        .resizable(false)
+        .exact_size(BOTTOM_HEIGHT)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(palette.rail()).inner_margin(Margin::ZERO));
+    let response = panel.show(ui, |ui| {
+        let full = ui.max_rect();
+        // Hairline separating the bar from the scrolling list above it.
+        ui.painter().rect_filled(
+            Rect::from_min_size(full.min, vec2(full.width(), 1.0)),
+            0.0,
+            palette.outline,
+        );
+        let primary = [
+            Destination::Chats,
+            Destination::Calls,
+            Destination::Updates,
+            Destination::Communities,
+        ];
+        // Four primary tabs plus More, with the account avatar at the end.
+        let slot_count = primary.len() + 1;
+        let tabs_width = (full.width() - BOTTOM_AVATAR_SLOT).max(0.0);
+        let slot_width = tabs_width / slot_count as f32;
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for destination in primary {
+                bottom_tab_button(app, ui, &palette, destination, slot_width);
+            }
+            bottom_more_button(app, ui, &palette, slot_width);
+            ui.allocate_ui_with_layout(
+                vec2(BOTTOM_AVATAR_SLOT, BOTTOM_HEIGHT),
+                egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                |ui| {
+                    super::accounts::avatar_button(app, ui, 30.0).tab_stop(Stop::Profile);
+                },
+            );
+        });
+    });
+    let rect = response.response.rect;
+    ui.ctx().data_mut(|data| data.insert_temp(rect_id(), rect));
+}
+
+/// Short icon-and-label metadata for a destination in the bottom bar.
+fn bottom_meta(app: &App, destination: Destination) -> (Icon, String, u32) {
+    match destination {
+        Destination::Chats => (
+            Icon::MessageCircle,
+            gettext(app.locale, "Chats").into_owned(),
+            0,
+        ),
+        Destination::Calls => (Icon::Phone, gettext(app.locale, "Calls").into_owned(), 0),
+        Destination::Updates => (
+            Icon::CircleDashed,
+            gettext(app.locale, "Updates").into_owned(),
+            0,
+        ),
+        Destination::Communities => {
+            let badge = app
+                .communities
+                .iter()
+                .map(|c| app.community_unread(c))
+                .sum::<usize>() as u32;
+            (
+                Icon::Users,
+                gettext(app.locale, "Communities").into_owned(),
+                badge,
+            )
+        }
+        Destination::AllUnread => (
+            Icon::Inbox,
+            gettext(app.locale, "Unread in every account").into_owned(),
+            app.unread_chat_count_everywhere(),
+        ),
+        Destination::Starred => (
+            Icon::Star,
+            gettext(app.locale, "Starred messages").into_owned(),
+            0,
+        ),
+        Destination::Archived => (
+            Icon::Archive,
+            gettext(app.locale, "Archived").into_owned(),
+            app.archived_unread() as u32,
+        ),
+        Destination::Locked => (Icon::Lock, gettext(app.locale, "Locked").into_owned(), 0),
+        Destination::Settings => (
+            Icon::Settings,
+            gettext(app.locale, "Settings").into_owned(),
+            0,
+        ),
+    }
+}
+
+/// One primary destination in the bottom navigation bar.
+fn bottom_tab_button(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    destination: Destination,
+    width: f32,
+) {
+    let lit = destination.lit(app);
+    let (icon, label, badge) = bottom_meta(app, destination);
+    let (cell, response) = ui.allocate_exact_size(vec2(width, BOTTOM_HEIGHT), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    theme::reveal_focus(&response);
+    let spoken = if badge > 0 {
+        format!("{label}, {badge}")
+    } else {
+        label.clone()
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, spoken.as_str())
+    });
+    if ui.is_rect_visible(cell) {
+        let hovered = response.hovered() || response.has_focus();
+        let pill =
+            Rect::from_center_size(egui::pos2(cell.center().x, cell.top() + 22.0), BOTTOM_PILL);
+        if lit {
+            ui.painter()
+                .rect_filled(pill, pill.height() / 2.0, palette.surface_active);
+        } else if hovered {
+            ui.painter()
+                .rect_filled(pill, pill.height() / 2.0, palette.surface_hover);
+        }
+        let tint = if lit || hovered {
+            palette.text
+        } else {
+            palette.secondary
+        };
+        let scale = if response.is_pointer_button_down_on() {
+            0.92
+        } else {
+            1.0
+        };
+        theme::paint_icon(ui, icon, pill, ICON * scale, tint);
+        if badge > 0 {
+            widgets::unread_indicator(
+                ui,
+                palette,
+                pill.right_top() + vec2(-2.0, 4.0),
+                badge,
+                false,
+                false,
+            );
+        }
+        let font = if lit {
+            theme::semibold(10.5)
+        } else {
+            theme::regular(10.5)
+        };
+        let text = widgets::line(ui, &label, font, tint, (width - 6.0).max(0.0), 1);
+        text.paint(
+            ui,
+            egui::pos2(cell.center().x - text.size().x / 2.0, pill.bottom() + 4.0),
+            tint,
+        );
+    }
+    if response.clicked() {
+        app.actions.extend(destination.actions(app));
+    }
+}
+
+/// The More button in the bottom navigation bar: holds secondary folders
+/// (All unread, Starred, Archived, Locked) and Settings so every rail
+/// destination stays reachable on a phone without crowding the bar.
+fn bottom_more_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette, width: f32) {
+    let folders: Vec<Destination> = [
+        Destination::AllUnread,
+        Destination::Starred,
+        Destination::Archived,
+        Destination::Locked,
+    ]
+    .into_iter()
+    .filter(|destination| destination.offered(app))
+    .collect();
+    let lit =
+        folders.iter().any(|destination| destination.lit(app)) || Destination::Settings.lit(app);
+    let badge = if Destination::AllUnread.offered(app) {
+        app.unread_chat_count_everywhere()
+    } else {
+        app.archived_unread() as u32
+    };
+    let label = gettext(app.locale, "More").into_owned();
+    let (cell, response) = ui.allocate_exact_size(vec2(width, BOTTOM_HEIGHT), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    theme::reveal_focus(&response);
+    let popup_id = egui::Id::unique("bottom-bar-more-menu");
+    let spoken = if badge > 0 {
+        format!("{label}, {badge}")
+    } else {
+        label.clone()
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, spoken.as_str())
+    });
+    if ui.is_rect_visible(cell) {
+        let hovered = response.hovered() || response.has_focus();
+        let pill =
+            Rect::from_center_size(egui::pos2(cell.center().x, cell.top() + 22.0), BOTTOM_PILL);
+        if lit {
+            ui.painter()
+                .rect_filled(pill, pill.height() / 2.0, palette.surface_active);
+        } else if hovered {
+            ui.painter()
+                .rect_filled(pill, pill.height() / 2.0, palette.surface_hover);
+        }
+        let tint = if lit || hovered {
+            palette.text
+        } else {
+            palette.secondary
+        };
+        theme::paint_icon(ui, Icon::Ellipsis, pill, ICON, tint);
+        if badge > 0 {
+            widgets::unread_indicator(
+                ui,
+                palette,
+                pill.right_top() + vec2(-2.0, 4.0),
+                badge,
+                false,
+                false,
+            );
+        }
+        let font = if lit {
+            theme::semibold(10.5)
+        } else {
+            theme::regular(10.5)
+        };
+        let text = widgets::line(ui, &label, font, tint, (width - 6.0).max(0.0), 1);
+        text.paint(
+            ui,
+            egui::pos2(cell.center().x - text.size().x / 2.0, pill.bottom() + 4.0),
+            tint,
+        );
+    }
+    if response.clicked() {
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
+    }
+    egui::Popup::menu(&response)
+        .id(popup_id)
+        .width(220.0)
+        .frame(widgets::menu_frame(palette))
+        .show(|ui| {
+            for destination in folders {
+                let (icon, name, count) = bottom_meta(app, destination);
+                let text = if count > 0 {
+                    format!("{name} ({count})")
+                } else {
+                    name
+                };
+                if widgets::menu_item(ui, palette, Some(icon), &text) {
+                    app.actions.extend(destination.actions(app));
+                }
+            }
+            widgets::menu_separator(ui, palette);
+            let (icon, name, _) = bottom_meta(app, Destination::Settings);
+            if widgets::menu_item(ui, palette, Some(icon), &name) {
+                app.actions.extend(Destination::Settings.actions(app));
+            }
+        });
 }
 
 /// The button that brings the hidden chat list back.
@@ -609,5 +881,31 @@ mod tests {
             Destination::Chats.actions(&app).as_slice(),
             [Action::ShowArchived(false)]
         ));
+    }
+
+    #[test]
+    fn bottom_bar_lays_out_along_the_bottom_of_a_phone_screen() {
+        let (_root, mut app) = app();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 780.0))),
+                ..Default::default()
+            },
+            |ui| show_bottom(&mut app, ui),
+        );
+        output.textures_delta.clear();
+        let rect = ctx
+            .data(|data| data.get_temp::<Rect>(rect_id()))
+            .expect("the bottom bar records its rect");
+        assert!((rect.width() - 360.0).abs() < 1.0, "full width: {rect:?}");
+        assert!(
+            (rect.height() - BOTTOM_HEIGHT).abs() < 1.0,
+            "expected height {BOTTOM_HEIGHT}: {rect:?}"
+        );
+        assert!(
+            (rect.bottom() - 780.0).abs() < 1.0,
+            "pinned to the bottom edge: {rect:?}"
+        );
     }
 }

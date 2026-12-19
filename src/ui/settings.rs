@@ -409,45 +409,47 @@ fn sections(app: &App) -> Vec<Section> {
             }
         },
     );
-    appearance.row(
-        translated(locale, "Zoom"),
-        keyed(translated(
-            locale,
-            "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it.",
-        )),
-        move |ui, app| {
-            if theme::icon_button(
-                ui,
-                Icon::Plus,
-                16.0,
-                palette.secondary,
-                palette.text,
-                &crate::i18n::gettext(app.locale, "Larger"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ZoomBy(0.1));
-            }
-            theme::text(
-                ui,
-                format!("{:.0}%", app.settings.zoom * 100.0),
-                theme::medium(13.5),
-                palette.text,
-            );
-            if theme::icon_button(
-                ui,
-                Icon::Minus,
-                16.0,
-                palette.secondary,
-                palette.text,
-                &crate::i18n::gettext(app.locale, "Smaller"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ZoomBy(-0.1));
-            }
-        },
-    );
+    if !cfg!(target_os = "android") {
+        appearance.row(
+            translated(locale, "Zoom"),
+            keyed(translated(
+                locale,
+                "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it.",
+            )),
+            move |ui, app| {
+                if theme::icon_button(
+                    ui,
+                    Icon::Plus,
+                    16.0,
+                    palette.secondary,
+                    palette.text,
+                    &crate::i18n::gettext(app.locale, "Larger"),
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::ZoomBy(0.1));
+                }
+                theme::text(
+                    ui,
+                    format!("{:.0}%", app.settings.zoom * 100.0),
+                    theme::medium(13.5),
+                    palette.text,
+                );
+                if theme::icon_button(
+                    ui,
+                    Icon::Minus,
+                    16.0,
+                    palette.secondary,
+                    palette.text,
+                    &crate::i18n::gettext(app.locale, "Smaller"),
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::ZoomBy(-0.1));
+                }
+            },
+        );
+    }
     appearance.row(translated(locale, "Language"), "", language_picker);
     // macOS keeps its own traffic lights over ZapFast's headers.
     if cfg!(any(windows, target_os = "linux")) {
@@ -706,65 +708,67 @@ fn sections(app: &App) -> Vec<Section> {
     }
 
     let mut system = Section::new(translated(locale, "System"));
-    // A closed Mac app stays in the Dock, which brings its window back, so
-    // on macOS the same setting decides only the menu-bar item.
-    if cfg!(target_os = "macos") {
+    if !cfg!(target_os = "android") {
+        // A closed Mac app stays in the Dock, which brings its window back, so
+        // on macOS the same setting decides only the menu-bar item.
+        if cfg!(target_os = "macos") {
+            system.toggle(
+                translated(locale, "Show in the menu bar"),
+                keyed(translated(
+                    locale,
+                    "Closing the window keeps ZapFast in the Dock. Quit with Ctrl+Q.",
+                )),
+                |settings| &mut settings.keep_running_in_background,
+            );
+        } else {
+            system.toggle(
+                translated(locale, "Keep running when the window closes"),
+                keyed(translated(locale, "Quit from the tray or with Ctrl+Q.")),
+                |settings| &mut settings.keep_running_in_background,
+            );
+        }
+        if app.start_with_system.is_some() {
+            system.row(
+                translated(locale, "Start at login"),
+                translated(locale, "Starts in the tray, without a window."),
+                move |ui, app| {
+                    let Some(mut enabled) = app.start_with_system else {
+                        return;
+                    };
+                    let response = widgets::switch(ui, &mut enabled);
+                    theme::reveal_focus(&response);
+                    let label = crate::i18n::gettext(app.locale, "Start at login");
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::CheckBox,
+                            ui.is_enabled(),
+                            enabled,
+                            label.as_ref(),
+                        )
+                    });
+                    if response.changed() {
+                        app.actions.push(Action::SetStartWithSystem(enabled));
+                    }
+                },
+            );
+        }
         system.toggle(
-            translated(locale, "Show in the menu bar"),
-            keyed(translated(
+            translated(locale, "Check for updates"),
+            translated(
                 locale,
-                "Closing the window keeps ZapFast in the Dock. Quit with Ctrl+Q.",
-            )),
-            |settings| &mut settings.keep_running_in_background,
+                "Asks GitHub once a day, sending only the ZapFast version.",
+            ),
+            |settings| &mut settings.check_for_updates,
         );
-    } else {
         system.toggle(
-            translated(locale, "Keep running when the window closes"),
-            keyed(translated(locale, "Quit from the tray or with Ctrl+Q.")),
-            |settings| &mut settings.keep_running_in_background,
+            translated(locale, "Download updates automatically"),
+            translated(
+                locale,
+                "You still choose when to restart. Package managers and Flatpak update ZapFast themselves.",
+            ),
+            |settings| &mut settings.download_updates_automatically,
         );
     }
-    if app.start_with_system.is_some() {
-        system.row(
-            translated(locale, "Start at login"),
-            translated(locale, "Starts in the tray, without a window."),
-            move |ui, app| {
-                let Some(mut enabled) = app.start_with_system else {
-                    return;
-                };
-                let response = widgets::switch(ui, &mut enabled);
-                theme::reveal_focus(&response);
-                let label = crate::i18n::gettext(app.locale, "Start at login");
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::Role::CheckBox,
-                        ui.is_enabled(),
-                        enabled,
-                        label.as_ref(),
-                    )
-                });
-                if response.changed() {
-                    app.actions.push(Action::SetStartWithSystem(enabled));
-                }
-            },
-        );
-    }
-    system.toggle(
-        translated(locale, "Check for updates"),
-        translated(
-            locale,
-            "Asks GitHub once a day, sending only the ZapFast version.",
-        ),
-        |settings| &mut settings.check_for_updates,
-    );
-    system.toggle(
-        translated(locale, "Download updates automatically"),
-        translated(
-            locale,
-            "You still choose when to restart. Package managers and Flatpak update ZapFast themselves.",
-        ),
-        |settings| &mut settings.download_updates_automatically,
-    );
     let environment = app
         .settings
         .proxy
@@ -847,62 +851,70 @@ fn sections(app: &App) -> Vec<Section> {
     );
 
     let mut files = Section::new(translated(locale, "Files"));
-    // The account on screen: each number keeps its own archive and media.
-    let state = app.account().dirs.state.clone();
-    let open_folder = crate::i18n::gettext(locale, "Open folder");
-    files.row(
-        translated(locale, "Message archive"),
-        app.account().dirs.archive_db().display().to_string(),
-        {
-            let open_folder = open_folder.clone();
+    if !cfg!(target_os = "android") {
+        // The account on screen: each number keeps its own archive and media.
+        let state = app.account().dirs.state.clone();
+        let open_folder = crate::i18n::gettext(locale, "Open folder");
+        files.row(
+            translated(locale, "Message archive"),
+            app.account().dirs.archive_db().display().to_string(),
+            {
+                let open_folder = open_folder.clone();
+                move |ui, app| {
+                    if theme::soft_button(
+                        ui,
+                        &palette,
+                        Some(Icon::ExternalLink),
+                        &open_folder,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::OpenFolder(state));
+                    }
+                }
+            },
+        );
+        let custom = app.settings.download_folder.clone();
+        let media = custom
+            .clone()
+            .unwrap_or_else(|| app.account().dirs.media_cache_dir());
+        files.row(
+            translated(locale, "Downloads"),
+            media.display().to_string(),
             move |ui, app| {
                 if theme::soft_button(ui, &palette, Some(Icon::ExternalLink), &open_folder, false)
                     .clicked()
                 {
-                    app.actions.push(Action::OpenFolder(state));
+                    let _ = std::fs::create_dir_all(&media);
+                    app.actions.push(Action::OpenFolder(media.clone()));
                 }
-            }
-        },
-    );
-    let custom = app.settings.download_folder.clone();
-    let media = custom
-        .clone()
-        .unwrap_or_else(|| app.account().dirs.media_cache_dir());
-    files.row(
-        translated(locale, "Downloads"),
-        media.display().to_string(),
-        move |ui, app| {
-            if theme::soft_button(ui, &palette, Some(Icon::ExternalLink), &open_folder, false)
-                .clicked()
-            {
-                let _ = std::fs::create_dir_all(&media);
-                app.actions.push(Action::OpenFolder(media.clone()));
-            }
-            if theme::soft_button(
-                ui,
-                &palette,
-                None,
-                &crate::i18n::gettext(app.locale, "Change…"),
-                false,
-            )
-            .clicked()
-            {
-                app.actions.push(Action::PickDownloadFolder);
-            }
-            if custom.is_some()
-                && theme::soft_button(
+                if theme::soft_button(
                     ui,
                     &palette,
                     None,
-                    &crate::i18n::gettext(app.locale, "Use default"),
+                    &crate::i18n::gettext(app.locale, "Change…"),
                     false,
                 )
                 .clicked()
-            {
-                app.actions.push(Action::SetDownloadFolder(None));
-            }
-        },
-    );
+                {
+                    app.actions.push(Action::PickDownloadFolder);
+                }
+                if custom.is_some()
+                    && theme::soft_button(
+                        ui,
+                        &palette,
+                        None,
+                        &crate::i18n::gettext(app.locale, "Use default"),
+                        false,
+                    )
+                    .clicked()
+                {
+                    app.actions.push(Action::SetDownloadFolder(None));
+                }
+            },
+        );
+    }
     files.block(
         vec![
             translated(locale, "Storage used"),
@@ -935,14 +947,11 @@ fn sections(app: &App) -> Vec<Section> {
     );
 
     let mut about_section = Section::new(translated(locale, "About"));
-    about_section.block(
-        vec![
-            "ZapFast".into(),
-            translated(locale, "Keyboard shortcuts"),
-            translated(locale, "Source code"),
-        ],
-        |ui, app| about(app, ui),
-    );
+    let mut about_keywords = vec!["ZapFast".into(), translated(locale, "Source code")];
+    if !cfg!(target_os = "android") {
+        about_keywords.push(translated(locale, "Keyboard shortcuts"));
+    }
+    about_section.block(about_keywords, |ui, app| about(app, ui));
 
     vec![
         appearance,
@@ -1195,14 +1204,15 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
             info.current_text_value = Some(selected.to_owned());
             info
         });
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::ExternalLink),
-            &crate::i18n::gettext(app.locale, "Open themes folder"),
-            false,
-        )
-        .clicked()
+        if !cfg!(target_os = "android")
+            && theme::soft_button(
+                ui,
+                &palette,
+                Some(Icon::ExternalLink),
+                &crate::i18n::gettext(app.locale, "Open themes folder"),
+                false,
+            )
+            .clicked()
         {
             app.actions.push(Action::OpenThemesFolder);
         }
@@ -1941,14 +1951,15 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
                 app.actions.push(Action::ShowUpdate);
             }
         }
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::Keyboard),
-            &crate::i18n::gettext(app.locale, "Keyboard shortcuts"),
-            false,
-        )
-        .clicked()
+        if !cfg!(target_os = "android")
+            && theme::soft_button(
+                ui,
+                &palette,
+                Some(Icon::Keyboard),
+                &crate::i18n::gettext(app.locale, "Keyboard shortcuts"),
+                false,
+            )
+            .clicked()
         {
             app.actions.push(Action::ShowDialog(Dialog::Shortcuts));
         }

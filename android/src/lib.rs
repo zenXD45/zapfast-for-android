@@ -20,8 +20,6 @@ struct Window {
     /// Whether the window shrank in the last frame, so the keyboard's own
     /// animation pins to the newest message once, not on every frame.
     shrinking: bool,
-    /// Where a finger went down, to tell a sideways swipe from a scroll.
-    swipe_from: Option<egui::Pos2>,
     /// The chat on screen last frame, to put the keyboard away when it changes.
     shown_chat: Option<String>,
     /// The window's height in the last frame, to notice the keyboard opening.
@@ -171,7 +169,6 @@ impl eframe::App for Window {
         }
         self.shrinking = shrinking;
         self.last_height = Some(height);
-        swipe_reply(&mut self.swipe_from, &mut app, ctx);
         for target in zapfast::android::take_notification_opens() {
             app.queue_notification_open(target);
         }
@@ -220,66 +217,6 @@ impl eframe::App for Window {
             .unwrap_or_else(|p| p.into_inner())
             .save_state();
     }
-}
-
-/// A sideways swipe across a message replies to it, as in WhatsApp. The
-/// list keeps the vertical drags; only a clearly horizontal one counts,
-/// and this never claims the pointer, so scrolling never fights it.
-#[cfg(target_os = "android")]
-fn swipe_reply(
-    swipe_from: &mut Option<egui::Pos2>,
-    app: &mut zapfast::app::App,
-    ctx: &egui::Context,
-) {
-    let (pressed, released, pos) = ctx.input(|input| {
-        (
-            input.pointer.primary_pressed(),
-            input.pointer.primary_released(),
-            input.pointer.interact_pos(),
-        )
-    });
-    if pressed {
-        *swipe_from = pos;
-        return;
-    }
-    if !released {
-        return;
-    }
-    let (Some(from), Some(to)) = (swipe_from.take(), pos) else {
-        return;
-    };
-    let (dx, dy) = ((to.x - from.x).abs(), (to.y - from.y).abs());
-    if dx < 56.0 || dx <= dy * 1.5 {
-        return;
-    }
-    if app.dialog.is_some() || app.selection.is_some() || app.image_preview.is_some() {
-        return;
-    }
-    let Some(chat) = app.open_chat.clone() else {
-        return;
-    };
-    if let Some(id) = message_at(app, &chat, from.y, ctx) {
-        app.actions.push(zapfast::model::Action::Reply(id));
-    }
-}
-
-/// The message whose row holds `y`, from the rect each bubble recorded
-/// in the last frame.
-#[cfg(target_os = "android")]
-fn message_at(app: &zapfast::app::App, chat: &str, y: f32, ctx: &egui::Context) -> Option<String> {
-    let conversation = app.conversations.get(chat)?;
-    ctx.data(|data| {
-        conversation
-            .messages
-            .iter()
-            .find(|message| {
-                data.get_temp::<egui::Rect>(
-                    zapfast::ui::conversation::bubble_id(chat, &message.id).with("rect"),
-                )
-                .is_some_and(|rect| rect.y_range().contains(y))
-            })
-            .map(|message| message.id.clone())
-    })
 }
 
 /// Says how the keyboard may cover or resize the window.
@@ -364,7 +301,6 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
                 display: handle,
                 insets: None,
                 shrinking: false,
-                swipe_from: None,
                 shown_chat: None,
                 last_height: None,
             }))
