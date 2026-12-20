@@ -455,6 +455,23 @@ fn sections(app: &App) -> Vec<Section> {
         Text::default()
     };
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
+    appearance.block(
+        vec![
+            "liquid glass".into(),
+            "glass".into(),
+            "rounded".into(),
+            "gradient".into(),
+            "bubble".into(),
+            "preset".into(),
+            "ocean".into(),
+            "daylight".into(),
+            "midnight".into(),
+            "theme studio".into(),
+            "radius".into(),
+            "color".into(),
+        ],
+        |ui, app| inline_theme_options(app, ui),
+    );
     appearance.row(
         translated(locale, "Font"),
         translated(
@@ -682,6 +699,17 @@ fn sections(app: &App) -> Vec<Section> {
         );
         let (title, description) = sound_text(locale, true);
         notifications.row(title, description, |ui, app| sound_control(ui, app, true));
+    }
+
+    if cfg!(target_os = "android") {
+        notifications.toggle(
+            translated(locale, "Keep running in background"),
+            translated(
+                locale,
+                "Maintains a direct WhatsApp connection for notifications. ZapFast has no Firebase/UnifiedPush relay server; turn this off to stop background running completely.",
+            ),
+            |settings| &mut settings.keep_running_in_background,
+        );
     }
 
     let mut devices = Section::new(translated(locale, "Audio and video"));
@@ -1251,6 +1279,115 @@ fn settings_tree_menu(app: &App, ui: &mut egui::Ui, all_sections: &[Section], tr
         });
 }
 
+/// Direct inline theme controls inside **Settings → Appearance** (no nested
+/// Theme Studio jump needed): live Liquid Glass, Rounded bubbles, Outgoing
+/// gradient, corner radius, and built-in presets applying straight to the app.
+fn inline_theme_options(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let mut updated: Option<Palette> = None;
+
+    ui.add_space(4.0);
+    let mut glass_on = palette.glass;
+    widgets::setting_compact_row(
+        ui,
+        &palette,
+        "Liquid glass",
+        "GPU backdrop blur, rim refraction, and translucent floating bars.",
+        64.0,
+        |ui| {
+            if widgets::switch(ui, &mut glass_on).changed() {
+                let mut next = palette;
+                next.glass = glass_on;
+                updated = Some(next);
+            }
+        },
+    );
+    let mut rounded_on = palette.rounded_bubbles;
+    widgets::setting_compact_row(
+        ui,
+        &palette,
+        "Rounded bubbles",
+        "Switch between iOS-style rounded balloons and classic WhatsApp bubbles.",
+        64.0,
+        |ui| {
+            if widgets::switch(ui, &mut rounded_on).changed() {
+                let mut next = palette;
+                next.rounded_bubbles = rounded_on;
+                updated = Some(next);
+            }
+        },
+    );
+    let mut grad_on = palette.bubble_out_end.is_some();
+    widgets::setting_compact_row(
+        ui,
+        &palette,
+        "Outgoing gradient",
+        "Blend your sent message bubbles smoothly from top to bottom.",
+        64.0,
+        |ui| {
+            if widgets::switch(ui, &mut grad_on).changed() {
+                let mut next = palette;
+                next.bubble_out_end = grad_on.then(|| {
+                    let [r, g, b, a] = next.bubble_out.to_srgba_unmultiplied();
+                    egui::Color32::from_rgba_unmultiplied(
+                        r.saturating_sub(28),
+                        g.saturating_sub(24),
+                        b.saturating_sub(14),
+                        a,
+                    )
+                });
+                updated = Some(next);
+            }
+        },
+    );
+    if !palette.rounded_bubbles {
+        let mut radius = f32::from(palette.bubble_radius.unwrap_or(8));
+        ui.horizontal(|ui| {
+            theme::text(
+                ui,
+                format!("Corner radius: {:.0}", radius),
+                theme::medium(13.5),
+                palette.text,
+            );
+            if ui
+                .add(egui::Slider::new(&mut radius, 4.0..=24.0).show_value(false))
+                .changed()
+            {
+                let mut next = palette;
+                next.bubble_radius = Some(radius.round() as u8);
+                updated = Some(next);
+            }
+        });
+        ui.add_space(6.0);
+    }
+
+    theme::text(ui, "Quick presets", theme::medium(13.5), palette.secondary);
+    ui.add_space(4.0);
+    let presets: [(&str, Palette); 2] = [
+        ("Ocean Glass", Palette::liquid_dark()),
+        ("Daylight Glass", Palette::liquid_light()),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        for (name, preset) in presets {
+            if theme::soft_button(ui, &palette, None, name, false).clicked() {
+                updated = Some(preset);
+            }
+        }
+        if theme::soft_button(ui, &palette, Some(Icon::Sun), "Full color editor", false).clicked() {
+            app.actions.push(Action::Open(Page::ThemeEditor));
+        }
+    });
+    if let Some(next) = updated {
+        app.palette = next;
+        app.actions.push(Action::SaveCustomTheme {
+            name: "Active theme".to_owned(),
+            palette: next,
+        });
+    }
+    ui.add_space(6.0);
+}
+
 /// Grouped local privacy, home screen, timestamp, interaction, and
 /// performance tweaks. Strictly excludes automation, spoofing, and third-party
 /// message forwarding.
@@ -1431,23 +1568,6 @@ fn advanced_settings(app: &mut App, ui: &mut egui::Ui) {
         &mut changed,
     );
 
-    group_heading(ui, "Customization & media");
-    ui.horizontal_wrapped(|ui| {
-        if theme::soft_button(ui, &palette, Some(Icon::Sun), "Open Theme Studio", false).clicked() {
-            app.actions.push(Action::Open(Page::ThemeEditor));
-        }
-        if theme::soft_button(ui, &palette, Some(Icon::Mic), "Transcription models", false)
-            .clicked()
-        {
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::unique("settings-tree-category"),
-                    "Transcription".to_owned(),
-                )
-            });
-        }
-    });
-    ui.add_space(8.0);
     theme::paragraph(
         ui,
         "Not included by design: automation/Tasker hooks, third-party translators (Google Translate), device spoofing, cloud backup bypasses, or server-enforced WhatsApp limits.",

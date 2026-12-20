@@ -5,7 +5,9 @@
 //! page reads one list per poster: a ring marks a poster with something new,
 //! and opening one marks their posts viewed here and on WhatsApp.
 
-use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, RichText, Sense, Vec2, pos2, vec2};
+#[cfg(not(target_os = "android"))]
+use egui::RichText;
+use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
 use crate::i18n::{Locale, gettext};
@@ -1006,6 +1008,62 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                                 caption,
                             });
                         }
+                        #[cfg(target_os = "android")]
+                        {
+                            let cap_rect = egui::Rect::from_min_size(
+                                ui.cursor().min,
+                                vec2(ui.available_width().max(80.0), 38.0),
+                            );
+                            let resp = ui.allocate_rect(cap_rect, Sense::click());
+                            ui.painter().rect_filled(
+                                cap_rect,
+                                egui::CornerRadius::same(8),
+                                palette.surface,
+                            );
+                            let hint = gettext(locale, "Caption");
+                            let sync = super::android_input::sync_field(
+                                ui.ctx(),
+                                "status-caption",
+                                cap_rect.shrink2(vec2(10.0, 2.0)),
+                                &mut app.status_caption,
+                                hint.as_ref(),
+                                false,
+                                false,
+                                palette.text,
+                                palette.dim,
+                                14.0,
+                                resp.clicked(),
+                            );
+                            if !sync.active {
+                                let shown = if app.status_caption.is_empty() {
+                                    hint.as_ref()
+                                } else {
+                                    app.status_caption.as_str()
+                                };
+                                let color = if app.status_caption.is_empty() {
+                                    palette.dim
+                                } else {
+                                    palette.text
+                                };
+                                let galley = widgets::line(
+                                    ui,
+                                    shown,
+                                    theme::regular(14.0),
+                                    color,
+                                    (cap_rect.width() - 20.0).max(40.0),
+                                    1,
+                                );
+                                galley.paint(
+                                    ui,
+                                    pos2(
+                                        cap_rect.left() + 10.0,
+                                        cap_rect.center().y - galley.size().y * 0.5,
+                                    ),
+                                    color,
+                                );
+                            }
+                        }
+                        #[cfg(not(target_os = "android"))]
                         ui.add(
                             egui::TextEdit::singleline(&mut app.status_caption)
                                 .hint_text(gettext(locale, "Caption").as_ref())
@@ -1018,19 +1076,73 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.painter()
             .rect_filled(card, radius, background_color(app.status_background));
-        let mut field = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(PAD)));
-        field.add(
-            egui::TextEdit::multiline(&mut app.status_text)
-                .hint_text(
-                    RichText::new(gettext(locale, "Type a status").as_ref())
-                        .color(Color32::from_white_alpha(160)),
-                )
-                .text_color(Color32::WHITE)
-                .font(theme::semibold(18.0))
-                .align(egui::Align2::CENTER_TOP)
-                .min_size(card.shrink(PAD).size())
-                .desired_width(f32::INFINITY)
-                .frame(egui::Frame::NONE),
+        #[cfg(target_os = "android")]
+        {
+            let text_area = card.shrink(PAD);
+            let mut field = ui.new_child(egui::UiBuilder::new().max_rect(text_area));
+            let resp = field.allocate_rect(text_area, Sense::click());
+            let hint = gettext(locale, "Type a status");
+            let sync = super::android_input::sync_field(
+                ui.ctx(),
+                "status-text",
+                text_area,
+                &mut app.status_text,
+                hint.as_ref(),
+                true,
+                false,
+                Color32::WHITE,
+                Color32::from_white_alpha(165),
+                18.0,
+                resp.clicked(),
+            );
+            if !sync.active {
+                let shown = if app.status_text.is_empty() {
+                    hint.as_ref()
+                } else {
+                    app.status_text.as_str()
+                };
+                let color = if app.status_text.is_empty() {
+                    Color32::from_white_alpha(165)
+                } else {
+                    Color32::WHITE
+                };
+                let galley = widgets::line(
+                    &field,
+                    shown,
+                    theme::semibold(18.0),
+                    color,
+                    text_area.width().max(60.0),
+                    8,
+                );
+                let origin = pos2(
+                    text_area.center().x - galley.size().x * 0.5,
+                    (text_area.center().y - galley.size().y * 0.5).max(text_area.top()),
+                );
+                galley.paint(&field, origin, color);
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut field = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(PAD)));
+            field.add(
+                egui::TextEdit::multiline(&mut app.status_text)
+                    .hint_text(
+                        RichText::new(gettext(locale, "Type a status").as_ref())
+                            .color(Color32::from_white_alpha(160)),
+                    )
+                    .text_color(Color32::WHITE)
+                    .font(theme::semibold(18.0))
+                    .align(egui::Align2::CENTER_TOP)
+                    .min_size(card.shrink(PAD).size())
+                    .desired_width(f32::INFINITY)
+                    .frame(egui::Frame::NONE),
+            );
+        }
+        theme::paragraph(
+            ui,
+            "Audience uses your WhatsApp status privacy setting on your phone.",
+            theme::regular(11.5),
+            palette.dim,
         );
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), CONTROLS),

@@ -232,6 +232,33 @@ mod activity {
         taken
     }
 
+    /// Requests `RECORD_AUDIO` lazily when recording or calling (never on launch).
+    /// Returns `true` if already granted, `false` if the prompt was shown.
+    pub fn ensure_record_audio() -> bool {
+        use jni::objects::JObject;
+
+        let Some((vm, activity)) = APP.get().copied() else {
+            return true;
+        };
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw((vm as *mut jni::sys::JavaVM).cast()) })
+        else {
+            return true;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return true;
+        };
+        // SAFETY: the pointer came from the live activity given to the entry.
+        let activity = unsafe { JObject::from_raw(activity as jni::sys::jobject) };
+        match env.call_method(&activity, "requestRecordAudio", "()Z", &[]) {
+            Ok(value) => value.z().unwrap_or(true),
+            Err(error) => {
+                clear_pending(&mut env);
+                log::debug!("could not check microphone permission: {error}");
+                true
+            }
+        }
+    }
+
     /// Stops the foreground service Android runs for background delivery.
     pub fn stop_link_service() {
         let result = (|| -> Result<(), String> {
@@ -799,8 +826,8 @@ mod activity {
 
 #[cfg(target_os = "android")]
 pub use activity::{
-    cancel_notification, clipboard_text, copy_text, hide_native_input, ime_bottom_px, open_file,
-    pick_documents, pick_media, register_notification, release_notification, set_app,
-    set_ctrl_waker, show_native_input, show_notification, stop_link_service,
-    take_native_input_events, take_notification_opens, take_photo,
+    cancel_notification, clipboard_text, copy_text, ensure_record_audio, hide_native_input,
+    ime_bottom_px, open_file, pick_documents, pick_media, register_notification,
+    release_notification, set_app, set_ctrl_waker, show_native_input, show_notification,
+    stop_link_service, take_native_input_events, take_notification_opens, take_photo,
 };

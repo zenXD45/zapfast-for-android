@@ -92,6 +92,7 @@ for attribute in (
     'android:allowBackup="false"',
     'android:fullBackupContent="false"',
     'android:dataExtractionRules="@xml/backup_rules"',
+    'android:enableOnBackInvokedCallback="true"',
 ):
     if attribute.split("=")[0] not in text:
         text = text.replace("<application ", f"<application {attribute} ", 1)

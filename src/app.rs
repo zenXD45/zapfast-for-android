@@ -9797,6 +9797,11 @@ impl App {
                 self.mark_settings_dirty();
             }
             Action::StartRecording => {
+                #[cfg(target_os = "android")]
+                if !crate::android::ensure_record_audio() {
+                    self.toast("Allow microphone permission and tap record again");
+                    return;
+                }
                 if self.open_chat.is_some() && self.recording.is_none() {
                     self.picker = None;
                     self.composer_tools_open = false;

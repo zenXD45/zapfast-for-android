@@ -689,12 +689,8 @@ public class MainActivity extends NativeActivity {
         installImeListener();
         createNotificationChannels();
         ArrayList<String> permissions = new ArrayList<>();
-        // A voice message needs the microphone, which Android grants at
-        // runtime. Without it AudioFlinger refuses every recording.
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.RECORD_AUDIO);
-        }
+        // Only ask for notifications on first launch; microphone permission is
+        // requested lazily when the user actually records a voice note or starts a call.
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -705,6 +701,23 @@ public class MainActivity extends NativeActivity {
             requestPermissions(permissions.toArray(new String[0]), RECORD_CODE);
         }
         openNotification(getIntent());
+    }
+
+    /**
+     * Checks or requests RECORD_AUDIO lazily when the user starts recording a
+     * voice message or places a call (never on first app open).
+     * Returns true if already granted, false if the system prompt was launched.
+     */
+    public boolean requestRecordAudio() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            return true;
+        }
+        runOnUiThread(() -> {
+            busy = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, RECORD_CODE);
+        });
+        return false;
     }
 
     @Override
