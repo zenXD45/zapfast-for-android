@@ -77,6 +77,8 @@ mod activity {
     static PICKED_READY: Condvar = Condvar::new();
     /// Events queued by the native Android EditText overlay.
     static NATIVE_INPUT_EVENTS: Mutex<Vec<NativeInputEvent>> = Mutex::new(Vec::new());
+    /// Live Android soft-keyboard bottom inset in physical pixels.
+    static IME_BOTTOM_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
     /// Wakes the native event loop when native EditText events arrive from Java.
     static CTRL_WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
@@ -488,6 +490,23 @@ mod activity {
         });
     }
 
+    /// Returns the latest live Android soft-keyboard bottom inset in pixels.
+    pub fn ime_bottom_px() -> i32 {
+        IME_BOTTOM_PX.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_rocks_zapfast_MainActivity_onImeInsetChanged(
+        _env: jni::JNIEnv,
+        _class: jni::objects::JClass,
+        bottom_px: jni::sys::jint,
+    ) {
+        IME_BOTTOM_PX.store(bottom_px.max(0), std::sync::atomic::Ordering::Relaxed);
+        if let Some(wake) = CTRL_WAKER.get() {
+            wake();
+        }
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_rocks_zapfast_MainActivity_onNativeInputBlur(
         mut env: jni::JNIEnv,
@@ -780,8 +799,8 @@ mod activity {
 
 #[cfg(target_os = "android")]
 pub use activity::{
-    cancel_notification, clipboard_text, copy_text, hide_native_input, open_file, pick_documents,
-    pick_media, register_notification, release_notification, set_app, set_ctrl_waker,
-    show_native_input, show_notification, stop_link_service, take_native_input_events,
-    take_notification_opens, take_photo,
+    cancel_notification, clipboard_text, copy_text, hide_native_input, ime_bottom_px, open_file,
+    pick_documents, pick_media, register_notification, release_notification, set_app,
+    set_ctrl_waker, show_native_input, show_notification, stop_link_service,
+    take_native_input_events, take_notification_opens, take_photo,
 };

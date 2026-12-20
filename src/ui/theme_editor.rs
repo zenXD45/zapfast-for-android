@@ -1024,4 +1024,44 @@ mod tests {
         assert_eq!(back.bubble_out_end, palette.bubble_out_end);
         assert_eq!(back.bubble_radius, Some(16));
     }
+
+    #[test]
+    fn style_toggles_control_glass_rounded_and_gradient_rendering() {
+        let mut p = Palette::dark();
+        assert!(!p.glass);
+        assert!(!p.rounded_bubbles);
+        assert!(p.bubble_out_gradient().is_none());
+
+        p.glass = true;
+        assert!(p.vibrant());
+        p.glass = false;
+        assert!(!p.vibrant());
+
+        p.rounded_bubbles = true;
+        assert_eq!(
+            p.effective_bubble_style(),
+            crate::theme::BubbleStyle::Messages
+        );
+        p.rounded_bubbles = false;
+        assert_eq!(
+            p.effective_bubble_style(),
+            crate::theme::BubbleStyle::WhatsApp
+        );
+
+        let end = Color32::from_rgb(0x10, 0x20, 0x30);
+        p.bubble_out_end = Some(end);
+        assert_eq!(p.bubble_out_gradient(), Some((p.bubble_out, end)));
+        // Gradient mesh must work on non-rounded WhatsApp bubbles too.
+        let shape = widgets::bubble_shape(
+            &p,
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 48.0)),
+            p.bubble_out,
+            None,
+            2.0,
+            egui::Rangef::new(0.0, 400.0),
+        );
+        assert!(matches!(shape, egui::Shape::Vec(_)));
+        p.bubble_out_end = None;
+        assert!(p.bubble_out_gradient().is_none());
+    }
 }

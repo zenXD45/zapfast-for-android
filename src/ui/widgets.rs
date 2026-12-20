@@ -1888,12 +1888,78 @@ pub fn bubble_shape(
         mesh.colored_vertex(rect.left_bottom(), bot_c);
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
-        // Clip gradient inside rounded corners by falling back to rect_filled when rounded heavily.
+        // Tessellate a rounded rect with true vertical per-vertex gradient so
+        // Outgoing gradient works visibly on both rounded and standard bubbles.
         if corners == CornerRadius::ZERO {
             shapes.push(egui::Shape::mesh(mesh));
         } else {
-            let mid = top_c.lerp_to_gamma(bot_c, 0.5);
-            shapes.push(egui::Shape::rect_filled(rect, corners, mid));
+            let mut grad_mesh = egui::Mesh::default();
+            let radii = [
+                f32::from(corners.nw),
+                f32::from(corners.ne),
+                f32::from(corners.se),
+                f32::from(corners.sw),
+            ];
+            let max_r = (rect.width().min(rect.height()) * 0.5).max(0.0);
+            let mut ring: Vec<egui::Pos2> = Vec::with_capacity(28);
+            let corner_defs = [
+                (
+                    rect.right_top(),
+                    -std::f32::consts::FRAC_PI_2,
+                    0.0_f32,
+                    radii[1],
+                    vec2(-1.0, 1.0),
+                ),
+                (
+                    rect.right_bottom(),
+                    0.0_f32,
+                    std::f32::consts::FRAC_PI_2,
+                    radii[2],
+                    vec2(-1.0, -1.0),
+                ),
+                (
+                    rect.left_bottom(),
+                    std::f32::consts::FRAC_PI_2,
+                    std::f32::consts::PI,
+                    radii[3],
+                    vec2(1.0, -1.0),
+                ),
+                (
+                    rect.left_top(),
+                    std::f32::consts::PI,
+                    std::f32::consts::PI * 1.5,
+                    radii[0],
+                    vec2(1.0, 1.0),
+                ),
+            ];
+            for (corner, start, end, raw_r, inward) in corner_defs {
+                let r = raw_r.min(max_r);
+                let center = corner + inward * r;
+                let steps = if r > 0.5 { 6 } else { 0 };
+                for s in 0..=steps {
+                    let t = if steps == 0 {
+                        0.0
+                    } else {
+                        s as f32 / steps as f32
+                    };
+                    let a = start + (end - start) * t;
+                    ring.push(center + vec2(a.cos() * r, a.sin() * r));
+                }
+            }
+            let sample = |y: f32| {
+                let t = ((y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+                top_c.lerp_to_gamma(bot_c, t)
+            };
+            let center = rect.center();
+            grad_mesh.colored_vertex(center, sample(center.y));
+            for p in &ring {
+                grad_mesh.colored_vertex(*p, sample(p.y));
+            }
+            let n = ring.len() as u32;
+            for i in 0..n {
+                grad_mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+            }
+            shapes.push(egui::Shape::mesh(grad_mesh));
         }
     } else {
         shapes.push(egui::Shape::rect_filled(rect, corners, fill));

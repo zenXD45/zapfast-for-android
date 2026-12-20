@@ -394,31 +394,42 @@ pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
             // Soft floating shadow beneath the capsule.
             let shadow = palette.float_shadow().as_shape(full, corners);
             ui.painter().add(shadow);
-            // Real GPU liquid-glass blur & refraction over scrolling rows below.
-            let tint = if palette.dark {
-                egui::Color32::from_rgba_unmultiplied(18, 24, 32, 90)
+            if palette.glass {
+                // Real GPU liquid-glass blur & refraction over scrolling rows below.
+                let tint = if palette.dark {
+                    egui::Color32::from_rgba_unmultiplied(18, 24, 32, 90)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 118)
+                };
+                ui.painter()
+                    .add(super::glass::liquid_shape(full, radius, tint, palette.dark));
+                // Light translucent wash so icons remain readable over bright rows.
+                ui.painter()
+                    .rect_filled(full, corners, tint.gamma_multiply(0.32));
+                // Crisp specular rim edge.
+                ui.painter().rect_stroke(
+                    full,
+                    corners,
+                    egui::Stroke::new(
+                        1.1,
+                        if palette.dark {
+                            egui::Color32::from_white_alpha(78)
+                        } else {
+                            egui::Color32::from_white_alpha(215)
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
             } else {
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 118)
-            };
-            ui.painter()
-                .add(super::glass::liquid_shape(full, radius, tint, palette.dark));
-            // Light translucent wash so icons remain readable over bright rows.
-            ui.painter()
-                .rect_filled(full, corners, tint.gamma_multiply(0.32));
-            // Crisp specular rim edge.
-            ui.painter().rect_stroke(
-                full,
-                corners,
-                egui::Stroke::new(
-                    1.1,
-                    if palette.dark {
-                        egui::Color32::from_white_alpha(78)
-                    } else {
-                        egui::Color32::from_white_alpha(215)
-                    },
-                ),
-                egui::StrokeKind::Inside,
-            );
+                // Solid floating capsule when Liquid Glass is turned off.
+                ui.painter().rect_filled(full, corners, palette.rail());
+                ui.painter().rect_stroke(
+                    full,
+                    corners,
+                    egui::Stroke::new(1.0, palette.outline),
+                    egui::StrokeKind::Inside,
+                );
+            }
             let tabs = [
                 BottomTab::Chats,
                 BottomTab::Groups,

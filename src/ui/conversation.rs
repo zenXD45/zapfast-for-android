@@ -1644,14 +1644,13 @@ fn attachment_review(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Option<bo
 }
 
 /// Draws the composer and queues sends with the originating account and selected mentions.
-/// Whether the chat composer floats over the message list as a transparent
-/// liquid-glass capsule (always on Android, and on Glass themes elsewhere).
+/// Whether the chat composer floats over the message list on Android / Glass themes.
 fn floating_glass_composer(palette: &Palette) -> bool {
     cfg!(target_os = "android") || palette.glass
 }
 
-/// Paints a transparent liquid-glass backdrop (soft shadow, GPU blur + edge
-/// refraction, subtle translucent veil, crisp specular rim) into `slot`.
+/// Paints either a transparent liquid-glass backdrop (when `palette.glass` is
+/// enabled) or a crisp solid pill backdrop (when Liquid Glass is turned off).
 fn paint_liquid_composer_backdrop(
     ui: &egui::Ui,
     palette: &Palette,
@@ -1660,28 +1659,44 @@ fn paint_liquid_composer_backdrop(
 ) {
     let radius = f32::from(COMPOSER_RADIUS);
     let corners = CornerRadius::same(COMPOSER_RADIUS);
-    let tint = if palette.dark {
-        Color32::from_rgba_unmultiplied(20, 26, 34, 88)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 118)
-    };
-    let rim = Stroke::new(
-        1.15,
-        if palette.dark {
-            Color32::from_white_alpha(92)
+    if palette.glass {
+        let tint = if palette.dark {
+            Color32::from_rgba_unmultiplied(20, 26, 34, 88)
         } else {
-            Color32::from_white_alpha(225)
-        },
-    );
-    ui.painter().set(
-        slot,
-        egui::Shape::Vec(vec![
-            egui::Shape::Rect(palette.float_shadow().as_shape(rect, corners)),
-            super::glass::liquid_shape(rect, radius, tint, palette.dark),
-            egui::Shape::rect_filled(rect, corners, tint.gamma_multiply(0.28)),
-            egui::Shape::rect_stroke(rect, corners, rim, egui::StrokeKind::Inside),
-        ]),
-    );
+            Color32::from_rgba_unmultiplied(255, 255, 255, 118)
+        };
+        let rim = Stroke::new(
+            1.15,
+            if palette.dark {
+                Color32::from_white_alpha(92)
+            } else {
+                Color32::from_white_alpha(225)
+            },
+        );
+        ui.painter().set(
+            slot,
+            egui::Shape::Vec(vec![
+                egui::Shape::Rect(palette.float_shadow().as_shape(rect, corners)),
+                super::glass::liquid_shape(rect, radius, tint, palette.dark),
+                egui::Shape::rect_filled(rect, corners, tint.gamma_multiply(0.28)),
+                egui::Shape::rect_stroke(rect, corners, rim, egui::StrokeKind::Inside),
+            ]),
+        );
+    } else {
+        ui.painter().set(
+            slot,
+            egui::Shape::Vec(vec![
+                egui::Shape::Rect(palette.bubble_shadow().as_shape(rect, corners)),
+                egui::Shape::rect_filled(rect, corners, palette.bubble_in),
+                egui::Shape::rect_stroke(
+                    rect,
+                    corners,
+                    Stroke::new(1.0, palette.outline),
+                    egui::StrokeKind::Inside,
+                ),
+            ]),
+        );
+    }
 }
 
 fn composer_floating(app: &mut App, ui: &mut egui::Ui, chat: &Chat, bounds: Rect) {
@@ -5280,6 +5295,33 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                             to: row.to_owned(),
                         });
                     }
+                    // Smooth edge auto-scroll during Telegram-style hold-and-scroll
+                    // multi-select so dragging past the top or bottom selects offscreen rows.
+                    let hold_active = ui
+                        .ctx()
+                        .data(|d| {
+                            d.get_temp::<(String, egui::Pos2, bool)>(egui::Id::unique(
+                                "hold-drag-select-msg",
+                            ))
+                        })
+                        .is_some_and(|(_, _, promoted)| promoted);
+                    if (sweep.is_some() || hold_active)
+                        && ui.input(|i| i.pointer.any_down())
+                        && let Some(ptr) = ui.input(|i| i.pointer.latest_pos())
+                    {
+                        let edge = 56.0_f32;
+                        let speed = if ptr.y < viewport.top() + edge {
+                            ((viewport.top() + edge - ptr.y) / edge).clamp(0.0, 1.0) * 14.0
+                        } else if ptr.y > viewport.bottom() - edge {
+                            -((ptr.y - (viewport.bottom() - edge)) / edge).clamp(0.0, 1.0) * 14.0
+                        } else {
+                            0.0
+                        };
+                        if speed.abs() > 0.1 {
+                            ui.scroll_with_delta(vec2(0.0, speed));
+                            crate::motion::request_frame(ui.ctx());
+                        }
+                    }
                     if drag_frame
                         && sweep_pointer.is_some()
                         && let Some(span) = &mut text_selection
@@ -6233,10 +6275,36 @@ fn bubble(
             });
         }
         reply_on_double_click(&strip, message, actions);
-        // A phone's long press opens the message's action menu, as on WhatsApp;
-        // multi-select stays inside that menu.
+        // A phone's long press opens the message's action menu, as on WhatsApp.
+        // Keeping the finger down and dragging vertically switches straight
+        // into Telegram-style hold-and-scroll multi-select via SweepMessages.
+        let hold_id = egui::Id::unique("hold-drag-select-msg");
         if strip.long_touched() || widgets::fast_long_press(ui, &strip) {
+            if let Some(origin) = ui.input(|i| i.pointer.latest_pos()) {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(hold_id, (message.id.clone(), origin, false)));
+            }
             actions.push(Action::OpenMessageMenu(message.id.clone()));
+        }
+        if ui.input(|i| i.pointer.any_down())
+            && let Some((anchor, origin, promoted)) = ui
+                .ctx()
+                .data(|d| d.get_temp::<(String, egui::Pos2, bool)>(hold_id))
+            && anchor == message.id
+            && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+        {
+            if !promoted && (pos.y - origin.y).abs() > 12.0 {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(hold_id, (anchor.clone(), origin, true)));
+                egui::Popup::close_all(ui.ctx());
+                actions.push(Action::SweepMessages {
+                    anchor: anchor.clone(),
+                    to: message.id.clone(),
+                });
+            }
+        } else if !ui.input(|i| i.pointer.any_down()) {
+            ui.ctx()
+                .data_mut(|d| d.remove::<(String, egui::Pos2, bool)>(hold_id));
         }
     }
     let mut response = None;
@@ -11587,8 +11655,30 @@ fn rich_body(
             Sense::CLICK | Sense::DRAG
         },
     );
+    let hold_id = egui::Id::unique("hold-drag-select-msg");
     if (response.long_touched() || widgets::fast_long_press(ui, &response)) && !view.selecting {
+        if let Some(origin) = ui.input(|i| i.pointer.latest_pos()) {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(hold_id, (message.id.clone(), origin, false)));
+        }
         actions.push(Action::OpenMessageMenu(message.id.clone()));
+    }
+    if ui.input(|i| i.pointer.any_down())
+        && let Some((anchor, origin, promoted)) = ui
+            .ctx()
+            .data(|d| d.get_temp::<(String, egui::Pos2, bool)>(hold_id))
+        && anchor == message.id
+        && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+        && !promoted
+        && (pos.y - origin.y).abs() > 12.0
+    {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(hold_id, (anchor.clone(), origin, true)));
+        egui::Popup::close_all(ui.ctx());
+        actions.push(Action::SweepMessages {
+            anchor: anchor.clone(),
+            to: message.id.clone(),
+        });
     }
     // The expanded target owns pointer input in the padding. Preserve the
     // bubble gestures that lived there before, while double-clicks on actual

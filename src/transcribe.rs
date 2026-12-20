@@ -21,6 +21,17 @@ pub const DEFAULT_MODEL_URL: &str =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin";
 const MIN_WHISPER_BYTES: u64 = 10 * 1024 * 1024;
 
+/// Hugging Face repository files required for `Qwen/Qwen3-ASR-0.6B`.
+pub const QWEN_06B_MODEL_DIR: &str = "qwen3-asr-0.6b";
+const QWEN_06B_BASE_URL: &str = "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/main";
+const QWEN_06B_FILES: &[(&str, u64)] = &[
+    ("config.json", 6_193),
+    ("vocab.json", 2_776_833),
+    ("merges.txt", 1_671_853),
+    ("model.safetensors", 1_876_091_704),
+];
+const QWEN_06B_TOTAL_BYTES: u64 = 1_880_546_583;
+
 /// Hugging Face repository files required for `Qwen/Qwen3-ASR-1.7B`.
 pub const QWEN_MODEL_DIR: &str = "qwen3-asr-1.7b";
 const QWEN_BASE_URL: &str = "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/resolve/main";
@@ -107,6 +118,13 @@ pub fn find_model(data_dir: &Path, model: TranscriptionModel) -> Option<PathBuf>
                         && is_valid_file(path, MIN_WHISPER_BYTES)
                 })
         }
+        TranscriptionModel::Qwen3Asr06B => {
+            let qdir = dir.join(QWEN_06B_MODEL_DIR);
+            let complete = QWEN_06B_FILES
+                .iter()
+                .all(|(name, expected)| is_valid_file(&qdir.join(name), expected / 2));
+            complete.then_some(qdir)
+        }
         TranscriptionModel::Qwen3Asr17B => {
             let qdir = dir.join(QWEN_MODEL_DIR);
             let complete = QWEN_FILES
@@ -138,15 +156,23 @@ pub fn delete_model(data_dir: &Path, model: TranscriptionModel) -> Result<(), St
                 *cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
             }
         }
-        TranscriptionModel::Qwen3Asr17B => {
-            let qdir = dir.join(QWEN_MODEL_DIR);
+        TranscriptionModel::Qwen3Asr06B | TranscriptionModel::Qwen3Asr17B => {
+            let folder = if model == TranscriptionModel::Qwen3Asr06B {
+                QWEN_06B_MODEL_DIR
+            } else {
+                QWEN_MODEL_DIR
+            };
+            let qdir = dir.join(folder);
             if qdir.exists() {
                 std::fs::remove_dir_all(&qdir)
-                    .map_err(|e| format!("Could not remove Qwen3-ASR model: {e}"))?;
+                    .map_err(|e| format!("Could not remove {} model: {e}", model.label()))?;
             }
             #[cfg(unix)]
             if let Some(cache) = QWEN_MODEL.get() {
-                *cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+                if guard.as_ref().is_some_and(|(loaded, _)| loaded == &qdir) {
+                    *guard = None;
+                }
             }
         }
     }
@@ -458,22 +484,33 @@ fn download_model(
             )?;
             Ok(target)
         }
-        TranscriptionModel::Qwen3Asr17B => {
-            let qdir = dir.join(QWEN_MODEL_DIR);
+        TranscriptionModel::Qwen3Asr06B | TranscriptionModel::Qwen3Asr17B => {
+            let (folder, base_url, files, grand_total) = if model == TranscriptionModel::Qwen3Asr06B
+            {
+                (
+                    QWEN_06B_MODEL_DIR,
+                    QWEN_06B_BASE_URL,
+                    QWEN_06B_FILES,
+                    QWEN_06B_TOTAL_BYTES,
+                )
+            } else {
+                (QWEN_MODEL_DIR, QWEN_BASE_URL, QWEN_FILES, QWEN_TOTAL_BYTES)
+            };
+            let qdir = dir.join(folder);
             std::fs::create_dir_all(&qdir)
-                .map_err(|e| format!("Could not create Qwen3-ASR folder: {e}"))?;
+                .map_err(|e| format!("Could not create {} folder: {e}", model.label()))?;
             let mut written_total = 0u64;
-            for (name, expected) in QWEN_FILES {
+            for (name, expected) in files {
                 let target = qdir.join(name);
                 if is_valid_file(&target, expected / 2) {
                     written_total += *expected;
                     on_progress(
-                        (written_total as f32 / QWEN_TOTAL_BYTES as f32).clamp(0.01, 0.99),
+                        (written_total as f32 / grand_total as f32).clamp(0.01, 0.99),
                         name,
                     );
                     continue;
                 }
-                let url = format!("{QWEN_BASE_URL}/{name}");
+                let url = format!("{base_url}/{name}");
                 let got = download_file(
                     &client,
                     DownloadTarget {
@@ -482,7 +519,7 @@ fn download_model(
                         min_bytes: expected / 2,
                         fallback_total: *expected,
                         base_written: written_total,
-                        grand_total: QWEN_TOTAL_BYTES,
+                        grand_total,
                         label: name,
                     },
                     on_progress,
@@ -505,7 +542,9 @@ fn transcribe_file(
     }
     match model {
         TranscriptionModel::WhisperTiny => transcribe_whisper(&samples, model_path),
-        TranscriptionModel::Qwen3Asr17B => transcribe_qwen(&samples, model_path),
+        TranscriptionModel::Qwen3Asr06B | TranscriptionModel::Qwen3Asr17B => {
+            transcribe_qwen(&samples, model_path)
+        }
     }
 }
 

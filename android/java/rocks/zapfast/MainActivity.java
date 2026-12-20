@@ -15,6 +15,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -27,10 +28,12 @@ import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextWatcher;
 import android.text.method.ScrollingMovementMethod;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -43,6 +46,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 
 /**
@@ -89,7 +93,7 @@ public class MainActivity extends NativeActivity {
      * autocorrect, swipe typing, voice input).
      */
     private PopupWindow nativePopup;
-    private EditText nativeInput;
+    private ZapFastEditText nativeInput;
     private String nativeInputId = "";
     private int nativeInputRev = 0;
     private boolean nativeInputEnterSends = false;
@@ -103,6 +107,171 @@ public class MainActivity extends NativeActivity {
     private int lastMaxInputHeightPx = -1;
     private int lastMinInputHeightPx = -1;
     private int currentLineCount = 1;
+    private int lastImeBottomPx = -1;
+    private boolean imeListenerInstalled = false;
+    private final ArrayDeque<String> undoStack = new ArrayDeque<>();
+    private final ArrayDeque<String> redoStack = new ArrayDeque<>();
+    private String lastTrackedText = "";
+    private boolean applyingUndoRedo = false;
+
+    /**
+     * EditText subclass that handles Ctrl+A/C/V/X/Z/Y reliably across all
+     * Android IME delivery paths (including FUTO Keyboard) and keeps a local
+     * undo/redo stack so Ctrl+Z/Y work even on OEM ROMs.
+     */
+    private class ZapFastEditText extends EditText {
+        ZapFastEditText() {
+            super(MainActivity.this);
+        }
+
+        private boolean handleCtrlKey(int keyCode, KeyEvent event) {
+            if (event == null || event.getAction() != KeyEvent.ACTION_DOWN || !event.isCtrlPressed()) {
+                return false;
+            }
+            Log.i("ZapFastIME", "ctrl key=" + keyCode + " shift=" + event.isShiftPressed());
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_A:
+                    selectAll();
+                    return true;
+                case KeyEvent.KEYCODE_C:
+                    onTextContextMenuItem(android.R.id.copy);
+                    return true;
+                case KeyEvent.KEYCODE_X:
+                    onTextContextMenuItem(android.R.id.cut);
+                    return true;
+                case KeyEvent.KEYCODE_V:
+                    onTextContextMenuItem(android.R.id.paste);
+                    return true;
+                case KeyEvent.KEYCODE_Z:
+                    if (event.isShiftPressed()) {
+                        performLocalRedo();
+                    } else {
+                        performLocalUndo();
+                    }
+                    return true;
+                case KeyEvent.KEYCODE_Y:
+                    performLocalRedo();
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        @Override
+        public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            if (handleCtrlKey(keyCode, event)) {
+                return true;
+            }
+            return super.onKeyPreIme(keyCode, event);
+        }
+
+        @Override
+        public boolean onKeyDown(int keyCode, KeyEvent event) {
+            if (handleCtrlKey(keyCode, event)) {
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
+        }
+
+        @Override
+        public boolean onKeyShortcut(int keyCode, KeyEvent event) {
+            if (handleCtrlKey(keyCode, event)) {
+                return true;
+            }
+            return super.onKeyShortcut(keyCode, event);
+        }
+
+        @Override
+        public boolean onTextContextMenuItem(int id) {
+            if (id == android.R.id.undo) {
+                performLocalUndo();
+                return true;
+            }
+            if (id == android.R.id.redo) {
+                performLocalRedo();
+                return true;
+            }
+            return super.onTextContextMenuItem(id);
+        }
+    }
+
+    private void recordUndoState(String next) {
+        if (applyingUndoRedo || updatingNativeInput || next.equals(lastTrackedText)) {
+            return;
+        }
+        undoStack.push(lastTrackedText);
+        while (undoStack.size() > 64) {
+            undoStack.removeLast();
+        }
+        redoStack.clear();
+        lastTrackedText = next;
+    }
+
+    private void performLocalUndo() {
+        if (undoStack.isEmpty() || nativeInput == null) {
+            return;
+        }
+        redoStack.push(nativeInput.getText().toString());
+        String prev = undoStack.pop();
+        applyingUndoRedo = true;
+        nativeInput.setText(prev);
+        nativeInput.setSelection(prev.length());
+        lastTrackedText = prev;
+        applyingUndoRedo = false;
+    }
+
+    private void performLocalRedo() {
+        if (redoStack.isEmpty() || nativeInput == null) {
+            return;
+        }
+        undoStack.push(nativeInput.getText().toString());
+        String next = redoStack.pop();
+        applyingUndoRedo = true;
+        nativeInput.setText(next);
+        nativeInput.setSelection(next.length());
+        lastTrackedText = next;
+        applyingUndoRedo = false;
+    }
+
+    private void installImeListener() {
+        if (imeListenerInstalled || getWindow() == null) {
+            return;
+        }
+        View decor = getWindow().getDecorView();
+        if (decor == null) {
+            return;
+        }
+        imeListenerInstalled = true;
+        if (Build.VERSION.SDK_INT >= 30) {
+            decor.setOnApplyWindowInsetsListener((v, insets) -> {
+                int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                if (imeBottom != lastImeBottomPx) {
+                    lastImeBottomPx = imeBottom;
+                    onImeInsetChanged(imeBottom);
+                }
+                return v.onApplyWindowInsets(insets);
+            });
+        }
+        decor.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            Rect visible = new Rect();
+            decor.getWindowVisibleDisplayFrame(visible);
+            int keypadHeight = Math.max(0, decor.getHeight() - visible.bottom);
+            int imeBottom = keypadHeight > decor.getHeight() * 0.15 ? keypadHeight : 0;
+            if (Build.VERSION.SDK_INT < 30 && imeBottom != lastImeBottomPx) {
+                lastImeBottomPx = imeBottom;
+                onImeInsetChanged(imeBottom);
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsets wi = decor.getRootWindowInsets();
+                if (wi != null) {
+                    int live = wi.getInsets(WindowInsets.Type.ime()).bottom;
+                    if (live != lastImeBottomPx) {
+                        lastImeBottomPx = live;
+                        onImeInsetChanged(live);
+                    }
+                }
+            }
+        });
+    }
 
     private int computeDesiredHeightPx(int widthPx, int minH, int maxH) {
         if (nativeInput == null || !nativeInputMultiline || widthPx <= 4) {
@@ -151,7 +320,7 @@ public class MainActivity extends NativeActivity {
         if (nativeInput != null && nativePopup != null) {
             return;
         }
-        nativeInput = new EditText(this);
+        nativeInput = new ZapFastEditText();
         nativeInput.setBackground(null);
         nativeInput.setPadding(0, 0, 0, 0);
         nativeInput.setIncludeFontPadding(false);
@@ -171,7 +340,9 @@ public class MainActivity extends NativeActivity {
             @Override
             public void afterTextChanged(Editable s) {
                 if (!updatingNativeInput && !nativeInputId.isEmpty()) {
-                    onNativeInputText(nativeInputId, nativeInputRev, s.toString());
+                    String current = s.toString();
+                    recordUndoState(current);
+                    onNativeInputText(nativeInputId, nativeInputRev, current);
                     if (nativeInputMultiline && lastInputW > 4 && lastMaxInputHeightPx > 0) {
                         int desired = computeDesiredHeightPx(lastInputW, lastMinInputHeightPx, lastMaxInputHeightPx);
                         syncGravityForLines();
@@ -202,13 +373,16 @@ public class MainActivity extends NativeActivity {
             return false;
         });
         nativeInput.setOnKeyListener((v, keyCode, event) -> {
-            if (!nativeInputId.isEmpty()
-                    && keyCode == KeyEvent.KEYCODE_ENTER
-                    && event.getAction() == KeyEvent.ACTION_DOWN
-                    && !event.isShiftPressed()
-                    && (nativeInputEnterSends || !nativeInputMultiline)) {
-                onNativeInputSubmit(nativeInputId, nativeInputRev);
-                return true;
+            if (!nativeInputId.isEmpty() && event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (event.isCtrlPressed()) {
+                    return nativeInput.handleCtrlKey(keyCode, event);
+                }
+                if (keyCode == KeyEvent.KEYCODE_ENTER
+                        && !event.isShiftPressed()
+                        && (nativeInputEnterSends || !nativeInputMultiline)) {
+                    onNativeInputSubmit(nativeInputId, nativeInputRev);
+                    return true;
+                }
             }
             return false;
         });
@@ -255,6 +429,7 @@ public class MainActivity extends NativeActivity {
                 return;
             }
             ensureNativeInput();
+            installImeListener();
             boolean changedField = !id.equals(nativeInputId) || rev != nativeInputRev;
             if (changedField) {
                 nativeInputId = id;
@@ -288,6 +463,11 @@ public class MainActivity extends NativeActivity {
                 nativeInput.setHint(hint);
                 nativeInput.setText(text);
                 nativeInput.setSelection(nativeInput.getText().length());
+                if (!id.equals(nativeInputId)) {
+                    undoStack.clear();
+                    redoStack.clear();
+                }
+                lastTrackedText = text;
                 lastReportedHeightPx = -1;
                 updatingNativeInput = false;
             }
@@ -406,6 +586,9 @@ public class MainActivity extends NativeActivity {
     /** Called when the native EditText's measured multiline height changes. */
     public static native void onNativeInputHeight(String id, int rev, int heightPx);
 
+    /** Called live as the Android soft keyboard opens, animates, or closes. */
+    public static native void onImeInsetChanged(int bottomPx);
+
     /** Called when the user presses Send / Search / Enter in the native EditText. */
     public static native void onNativeInputSubmit(String id, int rev);
 
@@ -433,6 +616,7 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        installImeListener();
         createNotificationChannels();
         ArrayList<String> permissions = new ArrayList<>();
         // A voice message needs the microphone, which Android grants at

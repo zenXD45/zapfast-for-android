@@ -134,16 +134,20 @@ impl eframe::App for Window {
         // A few pixels of drift while the keyboard animates would otherwise
         // shift the whole interface on every frame, which reads as shaking.
         let _ = screen;
+        let ime = zapfast::android::ime_bottom_px();
         if let Some(measured) = system_bar_insets(&self.display) {
+            let with_ime = (measured.0, measured.1, measured.2, measured.3.max(ime));
             self.insets = Some(match self.insets {
-                Some(last) if near(last, measured) => last,
-                _ => measured,
+                Some(last) if near(last, with_ime) => last,
+                _ => with_ime,
             });
+        } else if ime > 0 {
+            let last = self.insets.unwrap_or((0, 0, 0, 0));
+            self.insets = Some((last.0, last.1, last.2, last.3.max(ime)));
         }
-        input.safe_area_insets = Some(safe_area(
-            self.insets.unwrap_or((0, 0, 0, 0)),
-            ctx.pixels_per_point(),
-        ));
+        let mut effective = self.insets.unwrap_or((0, 0, 0, 0));
+        effective.3 = effective.3.max(ime);
+        input.safe_area_insets = Some(safe_area(effective, ctx.pixels_per_point()));
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -179,10 +183,9 @@ impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // egui's root Ui covers the whole window, system bars included, so the
         // app is drawn in the part between them itself.
-        let insets = safe_area(
-            self.insets.unwrap_or((0, 0, 0, 0)),
-            ui.ctx().pixels_per_point(),
-        );
+        let mut edges = self.insets.unwrap_or((0, 0, 0, 0));
+        edges.3 = edges.3.max(zapfast::android::ime_bottom_px());
+        let insets = safe_area(edges, ui.ctx().pixels_per_point());
         let mut rect = ui.max_rect();
         rect.min.x += insets.0.left;
         rect.min.y += insets.0.top;

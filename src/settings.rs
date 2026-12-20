@@ -431,31 +431,39 @@ pub enum NotificationSound {
 pub enum TranscriptionModel {
     #[default]
     WhisperTiny,
+    Qwen3Asr06B,
     Qwen3Asr17B,
 }
 
 impl TranscriptionModel {
-    pub const ALL: [Self; 2] = [Self::WhisperTiny, Self::Qwen3Asr17B];
+    pub const ALL: [Self; 3] = [Self::WhisperTiny, Self::Qwen3Asr06B, Self::Qwen3Asr17B];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::WhisperTiny => "Whisper Tiny (Q5_1)",
-            Self::Qwen3Asr17B => "Qwen3-ASR 1.7B",
+            Self::Qwen3Asr06B => "Qwen3-ASR 0.6B (int8)",
+            Self::Qwen3Asr17B => "Qwen3-ASR 1.7B (int8)",
         }
     }
 
     pub fn size_label(self) -> &'static str {
         match self {
             Self::WhisperTiny => "~31 MB",
+            Self::Qwen3Asr06B => "~1.88 GB",
             Self::Qwen3Asr17B => "~4.7 GB",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::WhisperTiny => "Fast, compact multilingual model. Recommended for most phones.",
+            Self::WhisperTiny => {
+                "Fast, compact multilingual model (whisper.cpp). Recommended for 4 GB RAM phones."
+            }
+            Self::Qwen3Asr06B => {
+                "Official Qwen/Qwen3-ASR-0.6B pure-Rust NEON engine (int8 encoder & prefill). Recommended for 6–8 GB RAM phones. (Note: GGUF Q4/Q5/Q8 files are not supported by the pure-Rust engine yet.)"
+            }
             Self::Qwen3Asr17B => {
-                "Qwen/Qwen3-ASR-1.7B pure-Rust CPU/NEON engine. Highest accuracy across 30+ languages and dialects; requires ~4.7 GB storage and 8+ GB RAM."
+                "Official Qwen/Qwen3-ASR-1.7B pure-Rust NEON engine (int8 encoder & prefill). Highest accuracy across 30+ languages; best for 12+ GB RAM phones or desktop."
             }
         }
     }
