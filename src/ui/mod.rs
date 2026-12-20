@@ -13,6 +13,7 @@ pub mod conversation;
 pub mod dialogs;
 pub(crate) mod focus;
 mod glass;
+pub mod host;
 pub mod image_editor;
 pub mod image_preview;
 pub mod info;

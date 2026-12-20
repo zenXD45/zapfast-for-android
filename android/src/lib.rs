@@ -223,7 +223,9 @@ impl eframe::App for Window {
         zapfast::ui::android_input::begin_frame(root.ctx());
         app.frame_ui(&mut root);
         zapfast::ui::android_input::end_frame(root.ctx());
-        zapfast::android::set_can_go_back(zapfast::ui::keys::can_go_back(&app, root.ctx()));
+        use zapfast::app::port::FrontendHost as _;
+        zapfast::ui::host::EguiHost::new(root.ctx())
+            .set_can_go_back(zapfast::ui::keys::can_go_back(&app, root.ctx()));
         // egui-winit on Android does not forward Copy/Cut output to Android's
         // ClipboardManager, so mirror CopyText commands there directly.
         let copied: Vec<String> = ui.ctx().output(|out| {
