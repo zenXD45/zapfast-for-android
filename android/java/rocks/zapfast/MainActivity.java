@@ -32,6 +32,7 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -109,6 +110,7 @@ public class MainActivity extends NativeActivity {
     private int currentLineCount = 1;
     private int lastImeBottomPx = -1;
     private boolean imeListenerInstalled = false;
+    private boolean pendingKeyboardShow = false;
     private final ArrayDeque<String> undoStack = new ArrayDeque<>();
     private final ArrayDeque<String> redoStack = new ArrayDeque<>();
     private String lastTrackedText = "";
@@ -182,6 +184,25 @@ public class MainActivity extends NativeActivity {
         }
 
         @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            boolean handled = super.onTouchEvent(event);
+            if (event != null && event.getAction() == MotionEvent.ACTION_UP) {
+                // Re-open the keyboard reliably when tapping an already-focused
+                // EditText whose soft keyboard was dismissed with Back.
+                showSoftInputWithRetry(0);
+            }
+            return handled;
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean hasWindowFocus) {
+            super.onWindowFocusChanged(hasWindowFocus);
+            if (hasWindowFocus && pendingKeyboardShow) {
+                showSoftInputWithRetry(0);
+            }
+        }
+
+        @Override
         public boolean onTextContextMenuItem(int id) {
             if (id == android.R.id.undo) {
                 performLocalUndo();
@@ -192,6 +213,32 @@ public class MainActivity extends NativeActivity {
                 return true;
             }
             return super.onTextContextMenuItem(id);
+        }
+    }
+
+    private void showSoftInputWithRetry(int attempt) {
+        if (nativeInput == null || nativePopup == null || !nativePopup.isShowing() || nativeInputId.isEmpty()) {
+            pendingKeyboardShow = false;
+            return;
+        }
+        pendingKeyboardShow = true;
+        nativeInput.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm == null) {
+            return;
+        }
+        boolean shown = imm.showSoftInput(nativeInput, InputMethodManager.SHOW_IMPLICIT);
+        if (shown && nativeInput.hasWindowFocus() && imm.isActive(nativeInput)) {
+            pendingKeyboardShow = false;
+            return;
+        }
+        if (attempt < 3) {
+            long delayMs = attempt == 0 ? 45L : (attempt == 1 ? 110L : 200L);
+            nativeInput.postDelayed(() -> {
+                if (pendingKeyboardShow) {
+                    showSoftInputWithRetry(attempt + 1);
+                }
+            }, delayMs);
         }
     }
 
@@ -508,16 +555,8 @@ public class MainActivity extends NativeActivity {
                 nativePopup.update(ix, iy, iw, ih);
             }
             if (requestFocus || changedField || !showing) {
-                nativeInput.post(() -> {
-                    if (nativePopup != null && nativePopup.isShowing() && nativeInput != null) {
-                        nativeInput.requestFocus();
-                        InputMethodManager imm =
-                            (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                        if (imm != null) {
-                            imm.showSoftInput(nativeInput, InputMethodManager.SHOW_IMPLICIT);
-                        }
-                    }
-                });
+                pendingKeyboardShow = true;
+                nativeInput.post(() -> showSoftInputWithRetry(0));
             }
         });
     }
@@ -532,6 +571,7 @@ public class MainActivity extends NativeActivity {
                 return;
             }
             updatingNativeInput = true;
+            pendingKeyboardShow = false;
             nativeInputId = "";
             InputMethodManager imm =
                 (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);

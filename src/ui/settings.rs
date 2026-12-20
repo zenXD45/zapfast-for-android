@@ -263,100 +263,106 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ),
         TITLE_MIN_CONTENT,
     );
-    egui::ScrollArea::vertical()
-        .id_salt("settings")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // The column keeps a readable width and sits in the middle of a
-            // wide window instead of leaving the space on its right empty.
-            let full = ui.available_width();
-            let width = (full - 2.0 * side_margin).clamp(0.0, COLUMN_WIDTH);
-            let column = Rect::from_min_size(
-                ui.cursor().min + vec2((full - width) / 2.0, TOP_MARGIN),
-                vec2(width, ui.available_height()),
-            );
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(column)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_width(width);
-                    ui.add_space(room.top);
-                    let tree_id = egui::Id::unique("settings-tree-category");
-                    let active_cat = if cfg!(target_os = "android") {
-                        ui.ctx().data(|d| d.get_temp::<String>(tree_id))
-                    } else {
-                        None
-                    };
-                    let filter = Filter::new(&app.settings_search);
-                    let in_subpage = active_cat.is_some() && filter.is_empty();
-                    ui.horizontal(|ui| {
-                        ui.add_space(room.left);
-                        if theme::icon_button(
-                            ui,
-                            Icon::ArrowLeft,
-                            20.0,
-                            palette.secondary,
-                            palette.text,
-                            crate::i18n::gettext(app.locale, "Back (Esc)").as_ref(),
-                        )
-                        .clicked()
-                        {
-                            if in_subpage {
-                                ui.ctx().data_mut(|d| d.remove::<String>(tree_id));
-                            } else {
-                                app.actions.push(Action::Open(Page::Chats));
-                            }
-                        }
-                        let heading = if in_subpage {
-                            active_cat.as_deref().unwrap_or("Settings").to_owned()
+    widgets::slide_in(ui, "settings-page", true, 1.0, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("settings")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // The column keeps a readable width and sits in the middle of a
+                // wide window instead of leaving the space on its right empty.
+                let full = ui.available_width();
+                let width = (full - 2.0 * side_margin).clamp(0.0, COLUMN_WIDTH);
+                let column = Rect::from_min_size(
+                    ui.cursor().min + vec2((full - width) / 2.0, TOP_MARGIN),
+                    vec2(width, ui.available_height()),
+                );
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(column)
+                        .layout(Layout::top_down(Align::Min)),
+                    |ui| {
+                        ui.set_width(width);
+                        ui.add_space(room.top);
+                        let tree_id = egui::Id::unique("settings-tree-category");
+                        let active_cat = if cfg!(target_os = "android") {
+                            ui.ctx().data(|d| d.get_temp::<String>(tree_id))
                         } else {
-                            crate::i18n::gettext(locale, "Settings").into_owned()
+                            None
                         };
-                        theme::text(ui, heading, theme::bold(24.0), palette.text);
-                    });
-                    ui.add_space(14.0);
-                    search(app, ui);
-                    ui.add_space(8.0);
-                    let all_sections = sections(app);
-                    if cfg!(target_os = "android") && filter.is_empty() {
-                        if let Some(selected) = active_cat.as_deref() {
-                            let mut found = false;
-                            for section in all_sections {
-                                if section.title.source == selected
-                                    || section.title.shown == selected
-                                {
-                                    found |= section.show(ui, app, &filter);
+                        let filter = Filter::new(&app.settings_search);
+                        let in_subpage = active_cat.is_some() && filter.is_empty();
+                        ui.horizontal(|ui| {
+                            ui.add_space(room.left);
+                            if theme::icon_button(
+                                ui,
+                                Icon::ArrowLeft,
+                                20.0,
+                                palette.secondary,
+                                palette.text,
+                                crate::i18n::gettext(app.locale, "Back (Esc)").as_ref(),
+                            )
+                            .clicked()
+                            {
+                                if in_subpage {
+                                    ui.ctx().data_mut(|d| d.remove::<String>(tree_id));
+                                } else {
+                                    app.actions.push(Action::Open(Page::Chats));
                                 }
                             }
-                            if !found {
-                                ui.ctx().data_mut(|d| d.remove::<String>(tree_id));
-                            }
+                            let heading = if in_subpage {
+                                active_cat.as_deref().unwrap_or("Settings").to_owned()
+                            } else {
+                                crate::i18n::gettext(locale, "Settings").into_owned()
+                            };
+                            theme::text(ui, heading, theme::bold(24.0), palette.text);
+                        });
+                        ui.add_space(14.0);
+                        search(app, ui);
+                        ui.add_space(8.0);
+                        let all_sections = sections(app);
+                        if cfg!(target_os = "android") && filter.is_empty() {
+                            let slide_key = active_cat.clone().unwrap_or_default();
+                            let slide_dir = if active_cat.is_some() { 1.0 } else { -1.0 };
+                            widgets::slide_in(ui, "settings-tree", slide_key, slide_dir, |ui| {
+                                if let Some(selected) = active_cat.as_deref() {
+                                    let mut found = false;
+                                    for section in all_sections {
+                                        if section.title.source == selected
+                                            || section.title.shown == selected
+                                        {
+                                            found |= section.show(ui, app, &filter);
+                                        }
+                                    }
+                                    if !found {
+                                        ui.ctx().data_mut(|d| d.remove::<String>(tree_id));
+                                    }
+                                } else {
+                                    settings_tree_menu(app, ui, &all_sections, tree_id);
+                                }
+                            });
                         } else {
-                            settings_tree_menu(app, ui, &all_sections, tree_id);
+                            let mut found = false;
+                            for section in all_sections {
+                                found |= section.show(ui, app, &filter);
+                            }
+                            if !found {
+                                ui.add_space(24.0);
+                                theme::paragraph(
+                                    ui,
+                                    crate::i18n::gettext(locale, "No settings match “{query}”.")
+                                        .replace("{query}", app.settings_search.trim()),
+                                    theme::regular(14.0),
+                                    palette.secondary,
+                                );
+                            }
                         }
-                    } else {
-                        let mut found = false;
-                        for section in all_sections {
-                            found |= section.show(ui, app, &filter);
-                        }
-                        if !found {
-                            ui.add_space(24.0);
-                            theme::paragraph(
-                                ui,
-                                crate::i18n::gettext(locale, "No settings match “{query}”.")
-                                    .replace("{query}", app.settings_search.trim()),
-                                theme::regular(14.0),
-                                palette.secondary,
-                            );
-                        }
-                    }
-                },
-            );
-            ui.add_space(TOP_MARGIN);
-        });
+                    },
+                );
+                ui.add_space(TOP_MARGIN);
+            });
+    });
 }
 
 /// Widest the settings column grows.

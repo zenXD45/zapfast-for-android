@@ -1363,6 +1363,50 @@ pub fn fast_long_press(ui: &Ui, response: &egui::Response) -> bool {
     false
 }
 
+/// Smooth horizontal slide + fade transition when switching views or subpages
+/// on Android (`direction > 0.0` slides in from the right, `< 0.0` from left).
+/// Only animates when `state_key` changes; steady frames pay zero cost.
+pub fn slide_in<K: PartialEq + Clone + Send + Sync + 'static>(
+    ui: &mut Ui,
+    id_salt: &'static str,
+    state_key: K,
+    direction: f32,
+    add: impl FnOnce(&mut Ui),
+) {
+    if !cfg!(target_os = "android") {
+        add(ui);
+        return;
+    }
+    const DURATION: f64 = 0.20;
+    const DISTANCE: f32 = 34.0;
+    let id = egui::Id::unique(("slide-in-transition", id_salt));
+    let now = ui.input(|i| i.time);
+    let started = ui
+        .ctx()
+        .data_mut(|d| match d.get_temp::<(K, f64, f32)>(id) {
+            Some((prev, started, dir)) if prev == state_key => (started, dir),
+            _ => {
+                d.insert_temp(id, (state_key, now, direction));
+                (now, direction)
+            }
+        });
+    let t = ((now - started.0) / DURATION).clamp(0.0, 1.0) as f32;
+    if t >= 1.0 {
+        add(ui);
+        return;
+    }
+    let ease = 1.0 - (1.0 - t).powi(3);
+    crate::motion::request_frame(ui.ctx());
+    let dx = (1.0 - ease) * DISTANCE * started.1;
+    ui.scope(|ui| {
+        ui.multiply_opacity(0.45 + 0.55 * ease);
+        ui.with_visual_transform(
+            egui::emath::TSTransform::from_translation(vec2(dx, 0.0)),
+            add,
+        );
+    });
+}
+
 /// Switch control.
 /// Switch that shows its state by shape as well as colour: off is an
 /// outlined track with a small grey knob, on a filled track with a larger

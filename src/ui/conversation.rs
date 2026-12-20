@@ -105,7 +105,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let list = ui.available_rect_before_wrap().with_min_y(bar.top());
             let bounds = list;
             ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
-                messages(app, ui, &chat, bar.height());
+                widgets::slide_in(ui, "open-chat", chat.id.clone(), 1.0, |ui| {
+                    messages(app, ui, &chat, bar.height());
+                });
             });
             composer_floating(app, ui, &chat, bounds);
             return;
@@ -130,7 +132,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let float_bar = review.is_none() && floating_glass_composer(&app.palette);
     if float_bar {
         let bounds = ui.available_rect_before_wrap();
-        messages(app, ui, &chat, 0.0);
+        widgets::slide_in(ui, "open-chat", chat.id.clone(), 1.0, |ui| {
+            messages(app, ui, &chat, 0.0);
+        });
         composer_floating(app, ui, &chat, bounds);
     } else {
         composer(app, ui, &chat, review);
@@ -4107,6 +4111,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         actions.push(Action::EndSweep);
     }
     let sweep = sweep.filter(|_| ui.input(|input| input.pointer.primary_down()));
+    let hold_promoted = ui.input(|input| input.pointer.any_down())
+        && ui
+            .ctx()
+            .data(|d| {
+                d.get_temp::<(String, egui::Pos2, bool)>(egui::Id::unique("hold-drag-select-msg"))
+            })
+            .is_some_and(|(_, _, promoted)| promoted);
     let sweep_pointer = ui.input(|input| input.pointer.latest_pos());
     // The row under the pointer: the last laid-out row whose top it is
     // below, or the first one when it is above them all.
@@ -4386,11 +4397,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 && view.reaction.is_none()
                 && !(text_selection.is_some() && drag_frame),
         )
-        .scroll_source(if view.reaction.is_some() || swipe.locked {
-            egui::scroll_area::ScrollSource::NONE
-        } else {
-            Default::default()
-        })
+        .scroll_source(
+            if view.reaction.is_some() || swipe.locked || sweep.is_some() || hold_promoted {
+                egui::scroll_area::ScrollSource::NONE
+            } else {
+                Default::default()
+            },
+        )
         .animated(false)
         .show(ui, |ui| {
             // Scroll while selecting near an edge. `scroll_with_delta` also
@@ -4603,9 +4616,15 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                             ui.ctx().data_mut(|data| data.remove::<Rect>(id));
                         }
                         if sweep.is_some() || (text_selection.is_some() && drag_frame) {
-                            first_row.get_or_insert(message.id.as_str());
-                            if sweep_pointer.is_some_and(|pointer| pointer.y >= before) {
-                                swept_to = Some(message.id.as_str());
+                            let row_visible =
+                                before <= viewport.bottom() && (before + 240.0) >= viewport.top();
+                            if row_visible {
+                                first_row.get_or_insert(message.id.as_str());
+                                if sweep_pointer.is_some_and(|pointer| {
+                                    pointer.y >= before && pointer.y <= viewport.bottom()
+                                }) {
+                                    swept_to = Some(message.id.as_str());
+                                }
                             }
                         }
                         // One scope per row so its Ui id can carry the row's
@@ -5297,23 +5316,15 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     }
                     // Smooth edge auto-scroll during Telegram-style hold-and-scroll
                     // multi-select so dragging past the top or bottom selects offscreen rows.
-                    let hold_active = ui
-                        .ctx()
-                        .data(|d| {
-                            d.get_temp::<(String, egui::Pos2, bool)>(egui::Id::unique(
-                                "hold-drag-select-msg",
-                            ))
-                        })
-                        .is_some_and(|(_, _, promoted)| promoted);
-                    if (sweep.is_some() || hold_active)
+                    if (sweep.is_some() || hold_promoted)
                         && ui.input(|i| i.pointer.any_down())
                         && let Some(ptr) = ui.input(|i| i.pointer.latest_pos())
                     {
-                        let edge = 56.0_f32;
+                        let edge = 64.0_f32;
                         let speed = if ptr.y < viewport.top() + edge {
-                            ((viewport.top() + edge - ptr.y) / edge).clamp(0.0, 1.0) * 14.0
+                            ((viewport.top() + edge - ptr.y) / edge).clamp(0.0, 1.0) * 12.0
                         } else if ptr.y > viewport.bottom() - edge {
-                            -((ptr.y - (viewport.bottom() - edge)) / edge).clamp(0.0, 1.0) * 14.0
+                            -((ptr.y - (viewport.bottom() - edge)) / edge).clamp(0.0, 1.0) * 12.0
                         } else {
                             0.0
                         };
@@ -6381,6 +6392,38 @@ fn bubble(
                     max_width,
                     actions,
                 ));
+            }
+            // Allow fast long-press menu and Telegram-style hold-and-scroll
+            // multi-select on every bubble type, including deleted messages.
+            if let Some(ref bubble_resp) = response
+                && !view.selecting
+            {
+                let hold_id = egui::Id::unique("hold-drag-select-msg");
+                if bubble_resp.long_touched() || widgets::fast_long_press(ui, bubble_resp) {
+                    if let Some(origin) = ui.input(|i| i.pointer.latest_pos()) {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(hold_id, (message.id.clone(), origin, false))
+                        });
+                    }
+                    actions.push(Action::OpenMessageMenu(message.id.clone()));
+                }
+                if ui.input(|i| i.pointer.any_down())
+                    && let Some((anchor, origin, promoted)) = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<(String, egui::Pos2, bool)>(hold_id))
+                    && anchor == message.id
+                    && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+                    && !promoted
+                    && (pos.y - origin.y).abs() > 14.0
+                {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(hold_id, (anchor.clone(), origin, true)));
+                    egui::Popup::close_all(ui.ctx());
+                    actions.push(Action::SweepMessages {
+                        anchor: anchor.clone(),
+                        to: message.id.clone(),
+                    });
+                }
             }
             // In an album each member's reactions sit on its own tile, as on
             // the phone, so a reader can tell which photo they belong to
@@ -11655,30 +11698,13 @@ fn rich_body(
             Sense::CLICK | Sense::DRAG
         },
     );
-    let hold_id = egui::Id::unique("hold-drag-select-msg");
     if (response.long_touched() || widgets::fast_long_press(ui, &response)) && !view.selecting {
+        let hold_id = egui::Id::unique("hold-drag-select-msg");
         if let Some(origin) = ui.input(|i| i.pointer.latest_pos()) {
             ui.ctx()
                 .data_mut(|d| d.insert_temp(hold_id, (message.id.clone(), origin, false)));
         }
         actions.push(Action::OpenMessageMenu(message.id.clone()));
-    }
-    if ui.input(|i| i.pointer.any_down())
-        && let Some((anchor, origin, promoted)) = ui
-            .ctx()
-            .data(|d| d.get_temp::<(String, egui::Pos2, bool)>(hold_id))
-        && anchor == message.id
-        && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
-        && !promoted
-        && (pos.y - origin.y).abs() > 12.0
-    {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(hold_id, (anchor.clone(), origin, true)));
-        egui::Popup::close_all(ui.ctx());
-        actions.push(Action::SweepMessages {
-            anchor: anchor.clone(),
-            to: message.id.clone(),
-        });
     }
     // The expanded target owns pointer input in the padding. Preserve the
     // bubble gestures that lived there before, while double-clicks on actual

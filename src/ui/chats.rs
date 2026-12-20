@@ -69,18 +69,22 @@ pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
 /// What the list pane holds under its header: the chats, or on the Calls
 /// tab the call history or the new-call list.
 fn body(app: &mut App, ui: &mut egui::Ui) {
-    if cfg!(target_os = "android") && matches!(app.page, Page::Updates | Page::Communities) {
-        updates_communities_tabs(app, ui);
-    }
-    if app.page == Page::Calls {
-        super::calls::list(app, ui);
-    } else if app.page == Page::Updates {
-        super::updates::list(app, ui);
-    } else if app.page == Page::Communities {
-        super::communities::list(app, ui);
-    } else {
-        list(app, ui);
-    }
+    let tab_key = (app.page.clone(), app.show_archived, app.chat_filter);
+    let dir = if app.show_archived { 1.0 } else { -1.0 };
+    widgets::slide_in(ui, "chats-body", tab_key, dir, |ui| {
+        if cfg!(target_os = "android") && matches!(app.page, Page::Updates | Page::Communities) {
+            updates_communities_tabs(app, ui);
+        }
+        if app.page == Page::Calls {
+            super::calls::list(app, ui);
+        } else if app.page == Page::Updates {
+            super::updates::list(app, ui);
+        } else if app.page == Page::Communities {
+            super::communities::list(app, ui);
+        } else {
+            list(app, ui);
+        }
+    });
 }
 
 /// Compact switcher letting the combined Android Updates tab jump directly

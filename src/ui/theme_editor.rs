@@ -348,10 +348,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .data(|data| data.get_temp::<EditorState>(state_id()))
         .unwrap_or_else(|| EditorState::from_app(app));
 
-    egui::ScrollArea::vertical()
-        .id_salt("theme-editor-scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    widgets::slide_in(ui, "theme-editor", true, 1.0, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("theme-editor-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
             // Match settings.rs: explicitly constrain the column inside the
             // ScrollArea so wrapped rows, previews, and right-aligned switches
             // never expand past the phone's viewport width.
@@ -702,6 +703,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             ui.add_space(24.0);
         });
+    });
 
     ui.ctx()
         .data_mut(|data| data.insert_temp(state_id(), state));
