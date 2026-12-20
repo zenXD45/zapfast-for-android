@@ -46,9 +46,11 @@ pub fn shape(rect: egui::Rect, fade: f32) -> egui::Shape {
     })
 }
 
-/// A paint callback that draws a rounded liquid-glass surface over `rect`:
-/// multi-pass backdrop blur, subtle rim refraction, Fresnel specular sheen,
-/// and an antialiased rounded mask tinted with `tint`.
+/// A paint callback that draws a rounded liquid-glass surface over `rect`,
+/// implementing the optical model from Liquify / AndroidLiquidGlass
+/// (Apache-2.0): spherical `circleMap` bezel refraction scaled by short side,
+/// chromatic RGB edge fringe, dual-band directional Fresnel specular rim,
+/// vibrancy saturation, and a translucent tint veil.
 pub fn liquid_shape(rect: egui::Rect, radius: f32, tint: egui::Color32, dark: bool) -> egui::Shape {
     egui::Shape::Callback(egui::PaintCallback {
         rect,
@@ -57,8 +59,8 @@ pub fn liquid_shape(rect: egui::Rect, radius: f32, tint: egui::Color32, dark: bo
             let style = LiquidStyle {
                 radius: radius * ppp,
                 tint,
-                rim: if dark { 0.42 } else { 0.58 },
-                refract: 10.0 * ppp,
+                rim: if dark { 0.55 } else { 0.72 },
+                refract: 28.0 * ppp,
                 dark,
             };
             run_glass(painter.gl(), &info, 0, Some(style));
@@ -154,6 +156,9 @@ void main() {
 }
 ";
 
+// Derived from 3bdul7akim/liquify and Kyant0/AndroidLiquidGlass (Apache-2.0):
+// spherical-lens `circleMap` bezel refraction scaled proportionally by element
+// short side, subtle chromatic dispersion, and dual-band Fresnel rim sheen.
 const LIQUID: &str = r"
 uniform sampler2D u_sharp;
 uniform sampler2D u_blur;
@@ -167,52 +172,85 @@ uniform vec4 u_tint;
 in vec2 v_uv;
 out vec4 o_color;
 
-float rounded_sdf(vec2 p, vec2 b, float r) {
-    vec2 q = abs(p) - b + vec2(r);
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+float sdRoundedRect(vec2 coord, vec2 halfSize, float radius) {
+    vec2 cornerCoord = abs(coord) - (halfSize - vec2(radius));
+    float outside = length(max(cornerCoord, 0.0)) - radius;
+    float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
+    return outside + inside;
+}
+
+vec2 gradSdRoundedRect(vec2 coord, vec2 halfSize, float radius) {
+    vec2 cornerCoord = abs(coord) - (halfSize - vec2(radius));
+    if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
+        vec2 o = max(cornerCoord, 0.0);
+        float l = length(o);
+        return l > 0.0001 ? sign(coord) * (o / l) : vec2(0.0);
+    }
+    float gradX = step(cornerCoord.y, cornerCoord.x);
+    return sign(coord) * vec2(gradX, 1.0 - gradX);
+}
+
+// Spherical bezel curvature profile from Liquify / AndroidLiquidGlass.
+float circleMap(float x) {
+    float c = clamp(x, 0.0, 1.0);
+    return 1.0 - sqrt(max(1.0 - c * c, 0.0));
 }
 
 void main() {
     vec2 half_size = u_size * 0.5;
     vec2 p = v_uv * u_size - half_size;
-    float r = clamp(u_radius, 0.0, min(half_size.x, half_size.y));
-    float d = rounded_sdf(p, half_size, r);
+    float short_side = min(u_size.x, u_size.y);
+    float r = clamp(u_radius, 0.0, short_side * 0.5);
+    float d = sdRoundedRect(p, half_size, r);
     vec4 sharp = texture(u_sharp, v_uv);
     float mask = 1.0 - smoothstep(-0.75, 0.75, d);
     if (mask <= 0.001) {
         o_color = sharp;
         return;
     }
-    // Analytic outward normal of the rounded box SDF for lens refraction.
-    vec2 q = abs(p) - half_size + vec2(r);
-    vec2 outer = max(q, 0.0);
-    float ol = length(outer);
-    vec2 n = ol > 0.0001
-        ? normalize(outer) * sign(p)
-        : (q.x > q.y ? vec2(sign(p.x), 0.0) : vec2(0.0, sign(p.y)));
-    float rim_band = min(22.0, min(half_size.x, half_size.y) * 0.55);
-    float edge = clamp(1.0 + d / max(rim_band, 1.0), 0.0, 1.0);
-    float lens = edge * edge * edge;
-    vec2 refracted_uv = clamp(v_uv - (n * lens * u_refract) / max(u_size, vec2(1.0)), 0.001, 0.999);
-    // Subtle chromatic dispersion across the curved glass edge.
-    vec2 chroma = (n * lens * u_refract * 0.14) / max(u_size, vec2(1.0));
-    vec4 blur;
-    blur.r = texture(u_blur, clamp(refracted_uv + chroma, 0.001, 0.999)).r;
-    blur.g = texture(u_blur, refracted_uv).g;
-    blur.b = texture(u_blur, clamp(refracted_uv - chroma, 0.001, 0.999)).b;
-    blur.a = texture(u_blur, refracted_uv).a;
-    float luma = dot(blur.rgb, vec3(0.2126, 0.7152, 0.0722));
-    blur.rgb = clamp(mix(vec3(luma), blur.rgb, u_saturation), 0.0, max(blur.a, 0.0001));
-    // Glass tint veil over the saturated blur.
-    vec3 tinted = mix(blur.rgb, u_tint.rgb, u_tint.a);
-    // Top-left Fresnel highlight and faint bottom-right bounce sheen.
-    vec2 light = normalize(vec2(-0.65, 0.76));
+
+    // Proportional lens parameters (small pills stay crisp, large panes dome cleanly).
+    float refract_h = min(max(short_side * 0.25, 4.0), u_refract * 0.72);
+    float refract_amt = min(short_side * 0.42, u_refract);
+    vec2 n = gradSdRoundedRect(p, half_size, r);
+
+    // Distance inward from rim mapped through spherical circleMap lens curve.
+    float depth = clamp(-d / max(refract_h, 1.0), 0.0, 1.0);
+    float lens = circleMap(1.0 - depth);
+    float offset_px = lens * refract_amt * 0.55;
+    vec2 inv_size = 1.0 / max(u_size, vec2(1.0));
+    vec2 refracted_uv = clamp(v_uv - n * offset_px * inv_size, 0.002, 0.998);
+
+    // Subtle chromatic dispersion along the curved bezel.
+    vec2 chroma = n * (lens * refract_amt * 0.085) * inv_size;
+    vec4 blurred;
+    blurred.r = texture(u_blur, clamp(refracted_uv + chroma, 0.002, 0.998)).r;
+    blurred.g = texture(u_blur, refracted_uv).g;
+    blurred.b = texture(u_blur, clamp(refracted_uv - chroma, 0.002, 0.998)).b;
+    blurred.a = texture(u_blur, refracted_uv).a;
+
+    // Vibrancy boost so wallpaper and messages stay vivid through the glass.
+    float luma = dot(blurred.rgb, vec3(0.2126, 0.7152, 0.0722));
+    blurred.rgb = clamp(mix(vec3(luma), blurred.rgb, u_saturation), 0.0, max(blurred.a, 0.0001));
+
+    // Blend sharp refracted edge lightly so the rim reads like clear curved glass.
+    vec4 sharp_rim = texture(u_sharp, refracted_uv);
+    vec3 base = mix(blurred.rgb, sharp_rim.rgb, lens * 0.28);
+
+    // Translucent glass fill veil.
+    vec3 tinted = mix(base, u_tint.rgb, u_tint.a);
+
+    // Dual-band directional Fresnel specular rim (top-left key + soft bottom bounce).
+    vec2 light = normalize(vec2(-0.62, 0.78));
     float facing = dot(n, light);
-    float spec_line = smoothstep(-2.4, -0.35, d) * (1.0 - smoothstep(-0.35, 0.75, d));
-    float fresnel = pow(max(edge, 0.0001), 2.2) * (0.35 + 0.65 * max(facing, 0.0));
-    float bounce = pow(max(edge, 0.0001), 3.0) * max(-facing, 0.0) * 0.45;
-    float sheen = (spec_line * (0.45 + 0.55 * max(facing, 0.0)) + fresnel * 0.35 + bounce) * u_rim;
-    vec3 gloss = mix(vec3(1.0), vec3(0.92, 0.97, 1.0), u_dark);
+    float inner_band = smoothstep(-2.4, -0.45, d) * (1.0 - smoothstep(-0.45, 0.65, d));
+    float outer_band = pow(max(1.0 - depth, 0.0001), 2.4);
+    float leading = 0.35 + 0.65 * max(facing, 0.0);
+    float bounce = pow(max(1.0 - depth, 0.0001), 3.0) * max(-facing, 0.0) * 0.42;
+    float sheen = (inner_band * (0.55 + 0.45 * max(facing, 0.0)) + outer_band * 0.30 * leading + bounce) * u_rim;
+
+    // Subtle cool inner tint on dark UI, pure white sheen on light UI.
+    vec3 gloss = mix(vec3(1.0), vec3(0.90, 0.96, 1.0), u_dark);
     vec3 glass_rgb = clamp(tinted + gloss * sheen, 0.0, 1.0);
     o_color = mix(sharp, vec4(glass_rgb, 1.0), mask);
 }

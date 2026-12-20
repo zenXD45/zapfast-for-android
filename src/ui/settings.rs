@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{
+    Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2,
+};
 
 use crate::app::App;
 use crate::calls::DeviceKind;
@@ -1190,10 +1192,21 @@ fn category_meta(app: &App, source: &str) -> (Icon, String) {
 /// each section's own subpage instead of one long scrolling list.
 fn settings_tree_menu(app: &App, ui: &mut egui::Ui, all_sections: &[Section], tree_id: egui::Id) {
     let palette = app.palette;
-    Frame::new()
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.outline))
-        .corner_radius(CornerRadius::same(theme::RADIUS + 4))
+    let radius = theme::RADIUS + 4;
+    let corners = CornerRadius::same(radius);
+    let bg_slot = ui.painter().add(egui::Shape::Noop);
+    let frame_resp = Frame::new()
+        .fill(if palette.glass {
+            Color32::TRANSPARENT
+        } else {
+            palette.surface
+        })
+        .stroke(if palette.glass {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, palette.outline)
+        })
+        .corner_radius(corners)
         .inner_margin(Margin::symmetric(6, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1277,6 +1290,31 @@ fn settings_tree_menu(app: &App, ui: &mut egui::Ui, all_sections: &[Section], tr
                 }
             }
         });
+    if palette.glass {
+        let card = frame_resp.response.rect;
+        let tint = if palette.dark {
+            Color32::from_rgba_unmultiplied(24, 32, 42, 92)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 132)
+        };
+        let rim = Stroke::new(
+            1.1,
+            if palette.dark {
+                Color32::from_white_alpha(86)
+            } else {
+                Color32::from_white_alpha(225)
+            },
+        );
+        ui.painter().set(
+            bg_slot,
+            egui::Shape::Vec(vec![
+                egui::Shape::Rect(palette.bubble_shadow().as_shape(card, corners)),
+                super::glass::liquid_shape(card, f32::from(radius), tint, palette.dark),
+                egui::Shape::rect_filled(card, corners, tint.gamma_multiply(0.28)),
+                egui::Shape::rect_stroke(card, corners, rim, egui::StrokeKind::Inside),
+            ]),
+        );
+    }
 }
 
 /// Direct inline theme controls inside **Settings → Appearance** (no nested
@@ -2433,10 +2471,21 @@ fn section(
     ui.add_space(12.0);
     theme::text(ui, title, theme::bold(18.0), palette.text);
     ui.add_space(8.0);
-    Frame::new()
-        .fill(theme::blend(palette.panel, palette.surface, 0.5))
-        .stroke(Stroke::new(1.0, palette.outline))
-        .corner_radius(CornerRadius::same(theme::RADIUS + 2))
+    let radius = theme::RADIUS + 2;
+    let corners = CornerRadius::same(radius);
+    let bg_slot = ui.painter().add(egui::Shape::Noop);
+    let frame_resp = Frame::new()
+        .fill(if palette.glass {
+            Color32::TRANSPARENT
+        } else {
+            theme::blend(palette.panel, palette.surface, 0.5)
+        })
+        .stroke(if palette.glass {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, palette.outline)
+        })
+        .corner_radius(corners)
         // Every row ends with its own gap, so the bottom margin is smaller.
         .inner_margin(Margin {
             left: if cfg!(target_os = "android") { 14 } else { 20 },
@@ -2448,6 +2497,31 @@ fn section(
             ui.set_width(ui.available_width());
             add_contents(ui);
         });
+    if palette.glass {
+        let card = frame_resp.response.rect;
+        let tint = if palette.dark {
+            Color32::from_rgba_unmultiplied(24, 32, 42, 92)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 132)
+        };
+        let rim = Stroke::new(
+            1.1,
+            if palette.dark {
+                Color32::from_white_alpha(86)
+            } else {
+                Color32::from_white_alpha(225)
+            },
+        );
+        ui.painter().set(
+            bg_slot,
+            egui::Shape::Vec(vec![
+                egui::Shape::Rect(palette.bubble_shadow().as_shape(card, corners)),
+                super::glass::liquid_shape(card, f32::from(radius), tint, palette.dark),
+                egui::Shape::rect_filled(card, corners, tint.gamma_multiply(0.28)),
+                egui::Shape::rect_stroke(card, corners, rim, egui::StrokeKind::Inside),
+            ]),
+        );
+    }
     ui.add_space(8.0);
 }
 

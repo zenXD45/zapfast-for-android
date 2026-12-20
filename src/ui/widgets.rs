@@ -1072,10 +1072,33 @@ pub fn raised<R>(
 
 /// Shared popup-menu frame.
 pub fn menu_frame(palette: &Palette) -> egui::Frame {
+    let fill = if palette.glass {
+        if palette.dark {
+            palette.overlay.gamma_multiply(0.78)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 212)
+        }
+    } else {
+        palette.overlay
+    };
+    let stroke = if palette.glass {
+        Stroke::new(
+            1.1,
+            if palette.dark {
+                Color32::from_white_alpha(86)
+            } else {
+                Color32::from_white_alpha(225)
+            },
+        )
+    } else {
+        Stroke::new(1.0, palette.outline)
+    };
     egui::Frame::new()
-        .fill(palette.overlay)
-        .stroke(Stroke::new(1.0, palette.outline))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(
+            theme::RADIUS + if palette.glass { 2 } else { 0 },
+        ))
         .inner_margin(egui::Margin::same(6))
         .shadow(palette.float_shadow())
 }
@@ -1131,14 +1154,40 @@ pub fn search_field(
     let height = 34.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let has_focus = ui.memory(|memory| memory.has_focus(id));
-    // Over a vibrant window's material, a tint that lets it show through.
-    let fill = match (palette.vibrant(), has_focus) {
-        (true, false) => palette.tint(theme::TINT_FIELD),
-        (true, true) => palette.tint(theme::TINT_FIELD + theme::TINT_HOVER),
-        (false, true) => palette.surface_hover,
-        (false, false) => palette.surface,
-    };
-    ui.painter().rect_filled(rect, height / 2.0, fill);
+    if palette.glass {
+        let glass_tint = if palette.dark {
+            Color32::from_rgba_unmultiplied(26, 34, 44, if has_focus { 112 } else { 88 })
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, if has_focus { 150 } else { 118 })
+        };
+        let rim = Stroke::new(
+            1.05,
+            if palette.dark {
+                Color32::from_white_alpha(if has_focus { 108 } else { 78 })
+            } else {
+                Color32::from_white_alpha(220)
+            },
+        );
+        ui.painter().add(super::glass::liquid_shape(
+            rect,
+            height / 2.0,
+            glass_tint,
+            palette.dark,
+        ));
+        ui.painter()
+            .rect_filled(rect, height / 2.0, glass_tint.gamma_multiply(0.28));
+        ui.painter()
+            .rect_stroke(rect, height / 2.0, rim, egui::StrokeKind::Inside);
+    } else {
+        // Over a vibrant window's material, a tint that lets it show through.
+        let fill = match (palette.vibrant(), has_focus) {
+            (true, false) => palette.tint(theme::TINT_FIELD),
+            (true, true) => palette.tint(theme::TINT_FIELD + theme::TINT_HOVER),
+            (false, true) => palette.surface_hover,
+            (false, false) => palette.surface,
+        };
+        ui.painter().rect_filled(rect, height / 2.0, fill);
+    }
     let icon_rect =
         Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
     Icon::Search
@@ -1849,15 +1898,43 @@ pub fn bubble_shape(
         // Your own balloons run from the palette's colour at the top of the
         // view to a deeper one at its bottom, as ChatKit's dynamic gradient
         // does; incoming ones are flat.
-        let color = |point: egui::Pos2| match gradient {
-            Some((top, bottom)) if screen.span() > 0.0 => top.lerp_to_gamma(
-                bottom,
-                ((point.y - screen.min) / screen.span()).clamp(0.0, 1.0),
-            ),
-            _ => fill,
+        let alpha = if palette.glass { 0.42 } else { 1.0 };
+        let color = |point: egui::Pos2| {
+            let base = match gradient {
+                Some((top, bottom)) if screen.span() > 0.0 => top.lerp_to_gamma(
+                    bottom,
+                    ((point.y - screen.min) / screen.span()).clamp(0.0, 1.0),
+                ),
+                _ => fill,
+            };
+            if palette.glass {
+                base.gamma_multiply(alpha)
+            } else {
+                base
+            }
         };
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
-        return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
+        let mesh = egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
+        if palette.glass {
+            let radius = (rect.height() * 0.5).min(MESSAGES_BUBBLE_RADIUS as f32);
+            let corners = CornerRadius::same(radius.round() as u8);
+            let tint = fill.gamma_multiply(if palette.dark { 0.40 } else { 0.46 });
+            let rim = Stroke::new(
+                1.0,
+                if palette.dark {
+                    Color32::from_white_alpha(86)
+                } else {
+                    Color32::from_white_alpha(225)
+                },
+            );
+            return egui::Shape::Vec(vec![
+                egui::Shape::Rect(palette.bubble_shadow().as_shape(rect, corners)),
+                super::glass::liquid_shape(rect, radius, tint, palette.dark),
+                mesh,
+                egui::Shape::rect_stroke(rect, corners, rim, egui::StrokeKind::Inside),
+            ]);
+        }
+        return mesh;
     }
     let corners = match palette.effective_bubble_radius() {
         Some(radius) => {
@@ -1907,33 +1984,54 @@ pub fn bubble_shape(
         let points: Vec<_> = points.iter().map(|point| *point + offset).collect();
         shapes.push(soft_triangle(&points, shadow.color, shadow.blur.into()));
     }
-    // The raised edge: the same outline a hair higher, under the fill, so
-    // only its top shows, thinning out down the rounded corners.
-    let edge = palette.raised_edge(fill);
-    let lift = vec2(0.0, -theme::RAISED_EDGE);
-    shapes.push(egui::Shape::rect_filled(
-        rect.translate(lift),
-        corners,
-        edge,
-    ));
-    if let Some(points) = &tail_points {
-        shapes.push(egui::Shape::convex_polygon(
-            points.iter().map(|point| *point + lift).collect(),
-            edge,
-            Stroke::NONE,
+    let body_fill = if palette.glass {
+        fill.gamma_multiply(if palette.dark { 0.24 } else { 0.30 })
+    } else {
+        fill
+    };
+    if palette.glass {
+        let glass_radius = f32::from(corners.nw.max(corners.ne));
+        let glass_tint = fill.gamma_multiply(if palette.dark { 0.38 } else { 0.44 });
+        shapes.push(super::glass::liquid_shape(
+            rect,
+            glass_radius,
+            glass_tint,
+            palette.dark,
         ));
+    } else {
+        // The raised edge: the same outline a hair higher, under the fill, so
+        // only its top shows, thinning out down the rounded corners.
+        let edge = palette.raised_edge(fill);
+        let lift = vec2(0.0, -theme::RAISED_EDGE);
+        shapes.push(egui::Shape::rect_filled(
+            rect.translate(lift),
+            corners,
+            edge,
+        ));
+        if let Some(points) = &tail_points {
+            shapes.push(egui::Shape::convex_polygon(
+                points.iter().map(|point| *point + lift).collect(),
+                edge,
+                Stroke::NONE,
+            ));
+        }
     }
     if let Some((top, bottom)) = gradient
         && screen.span() > 0.0
     {
-        let top_c = top.lerp_to_gamma(
-            bottom,
-            ((rect.top() - screen.min) / screen.span()).clamp(0.0, 1.0),
-        );
-        let bot_c = top.lerp_to_gamma(
-            bottom,
-            ((rect.bottom() - screen.min) / screen.span()).clamp(0.0, 1.0),
-        );
+        let alpha = if palette.glass { 0.38 } else { 1.0 };
+        let top_c = top
+            .lerp_to_gamma(
+                bottom,
+                ((rect.top() - screen.min) / screen.span()).clamp(0.0, 1.0),
+            )
+            .gamma_multiply(alpha);
+        let bot_c = top
+            .lerp_to_gamma(
+                bottom,
+                ((rect.bottom() - screen.min) / screen.span()).clamp(0.0, 1.0),
+            )
+            .gamma_multiply(alpha);
         let mut mesh = egui::Mesh::default();
         mesh.colored_vertex(rect.left_top(), top_c);
         mesh.colored_vertex(rect.right_top(), top_c);
@@ -2015,10 +2113,26 @@ pub fn bubble_shape(
             shapes.push(egui::Shape::mesh(grad_mesh));
         }
     } else {
-        shapes.push(egui::Shape::rect_filled(rect, corners, fill));
+        shapes.push(egui::Shape::rect_filled(rect, corners, body_fill));
     }
     if let Some(points) = tail_points {
-        shapes.push(egui::Shape::convex_polygon(points, fill, Stroke::NONE));
+        shapes.push(egui::Shape::convex_polygon(points, body_fill, Stroke::NONE));
+    }
+    if palette.glass {
+        let rim = Stroke::new(
+            1.0,
+            if palette.dark {
+                Color32::from_white_alpha(86)
+            } else {
+                Color32::from_white_alpha(225)
+            },
+        );
+        shapes.push(egui::Shape::rect_stroke(
+            rect,
+            corners,
+            rim,
+            egui::StrokeKind::Inside,
+        ));
     }
     egui::Shape::Vec(shapes)
 }
