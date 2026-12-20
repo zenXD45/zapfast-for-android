@@ -23,7 +23,10 @@ import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.Layout;
+import android.text.StaticLayout;
 import android.text.TextWatcher;
+import android.text.method.ScrollingMovementMethod;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -96,6 +99,53 @@ public class MainActivity extends NativeActivity {
     private int lastInputY = -1;
     private int lastInputW = -1;
     private int lastInputH = -1;
+    private int lastReportedHeightPx = -1;
+    private int lastMaxInputHeightPx = -1;
+    private int lastMinInputHeightPx = -1;
+    private int currentLineCount = 1;
+
+    private int computeDesiredHeightPx(int widthPx, int minH, int maxH) {
+        if (nativeInput == null || !nativeInputMultiline || widthPx <= 4) {
+            currentLineCount = 1;
+            return minH;
+        }
+        CharSequence content = nativeInput.getText();
+        if (content == null || content.length() == 0) {
+            currentLineCount = 1;
+            return minH;
+        }
+        StaticLayout layout = StaticLayout.Builder
+            .obtain(content, 0, content.length(), nativeInput.getPaint(), widthPx)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setIncludePad(false)
+            .setLineSpacing(nativeInput.getLineSpacingExtra(), nativeInput.getLineSpacingMultiplier())
+            .build();
+        currentLineCount = Math.max(1, layout.getLineCount());
+        int verticalPad = nativeInput.getPaddingTop() + nativeInput.getPaddingBottom();
+        int desired = Math.max(minH, layout.getHeight() + verticalPad + Math.round(nativeInput.getTextSize() * 0.45f));
+        return Math.min(desired, maxH);
+    }
+
+    private void syncGravityForLines() {
+        if (nativeInput == null) {
+            return;
+        }
+        if (!nativeInputMultiline || currentLineCount <= 1) {
+            nativeInput.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        } else {
+            nativeInput.setGravity(Gravity.TOP | Gravity.START);
+        }
+    }
+
+    private void reportHeightIfChanged(int desiredH) {
+        if (!nativeInputMultiline || nativeInputId.isEmpty()) {
+            return;
+        }
+        if (Math.abs(desiredH - lastReportedHeightPx) > 1) {
+            lastReportedHeightPx = desiredH;
+            onNativeInputHeight(nativeInputId, nativeInputRev, desiredH);
+        }
+    }
 
     private void ensureNativeInput() {
         if (nativeInput != null && nativePopup != null) {
@@ -109,6 +159,7 @@ public class MainActivity extends NativeActivity {
         nativeInput.setMinHeight(0);
         nativeInput.setCursorVisible(true);
         nativeInput.setSaveEnabled(false);
+        nativeInput.setVerticalScrollBarEnabled(true);
         nativeInput.setHighlightColor(Color.argb(96, 86, 178, 255));
         nativeInput.addTextChangedListener(new TextWatcher() {
             @Override
@@ -121,6 +172,11 @@ public class MainActivity extends NativeActivity {
             public void afterTextChanged(Editable s) {
                 if (!updatingNativeInput && !nativeInputId.isEmpty()) {
                     onNativeInputText(nativeInputId, nativeInputRev, s.toString());
+                    if (nativeInputMultiline && lastInputW > 4 && lastMaxInputHeightPx > 0) {
+                        int desired = computeDesiredHeightPx(lastInputW, lastMinInputHeightPx, lastMaxInputHeightPx);
+                        syncGravityForLines();
+                        reportHeightIfChanged(desired);
+                    }
                 }
             }
         });
@@ -214,10 +270,13 @@ public class MainActivity extends NativeActivity {
                 nativeInput.setSingleLine(!multiline);
                 if (multiline) {
                     nativeInput.setMaxLines(6);
-                    nativeInput.setGravity(Gravity.TOP | Gravity.START);
+                    nativeInput.setHorizontallyScrolling(false);
+                    nativeInput.setMovementMethod(ScrollingMovementMethod.getInstance());
+                    nativeInput.setPadding(0, 6, 0, 6);
                 } else {
                     nativeInput.setMaxLines(1);
-                    nativeInput.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                    nativeInput.setHorizontallyScrolling(true);
+                    nativeInput.setPadding(0, 0, 0, 0);
                 }
                 int imeAction = enterSends
                     ? EditorInfo.IME_ACTION_SEND
@@ -229,14 +288,29 @@ public class MainActivity extends NativeActivity {
                 nativeInput.setHint(hint);
                 nativeInput.setText(text);
                 nativeInput.setSelection(nativeInput.getText().length());
+                lastReportedHeightPx = -1;
                 updatingNativeInput = false;
             }
             int iw = Math.max(1, Math.round(w));
             int rawH = Math.max(1, Math.round(h));
             int minH = Math.max(rawH, Math.round(textSizePx * 1.45f));
-            int ih = multiline ? rawH : minH;
+            int screenH = getResources().getDisplayMetrics().heightPixels;
+            int maxH = Math.max(minH, Math.min(Math.round(textSizePx * 1.35f * 6f), Math.round(screenH * 0.28f)));
+            lastMinInputHeightPx = minH;
+            lastMaxInputHeightPx = maxH;
+            int ih;
+            if (multiline) {
+                int measured = computeDesiredHeightPx(iw, minH, maxH);
+                syncGravityForLines();
+                reportHeightIfChanged(measured);
+                ih = Math.max(rawH, Math.min(measured, maxH));
+            } else {
+                currentLineCount = 1;
+                syncGravityForLines();
+                ih = minH;
+            }
             int ix = Math.round(x);
-            int iy = multiline ? Math.round(y) : Math.round(y + (h - ih) * 0.5f);
+            int iy = multiline ? Math.round(y + (h - ih) * 0.5f) : Math.round(y + (h - ih) * 0.5f);
             boolean showing = nativePopup.isShowing();
             if (!showing) {
                 lastInputX = ix;
@@ -328,6 +402,9 @@ public class MainActivity extends NativeActivity {
 
     /** Called when text changes inside the native Android EditText overlay. */
     public static native void onNativeInputText(String id, int rev, String text);
+
+    /** Called when the native EditText's measured multiline height changes. */
+    public static native void onNativeInputHeight(String id, int rev, int heightPx);
 
     /** Called when the user presses Send / Search / Enter in the native EditText. */
     public static native void onNativeInputSubmit(String id, int rev);

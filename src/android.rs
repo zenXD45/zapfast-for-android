@@ -22,9 +22,24 @@ pub fn data_dir() -> Option<PathBuf> {
 /// Event emitted by the native Android `EditText` overlay.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeInputEvent {
-    Text { id: String, rev: u32, text: String },
-    Submit { id: String, rev: u32 },
-    Blur { id: String, rev: u32 },
+    Text {
+        id: String,
+        rev: u32,
+        text: String,
+    },
+    Height {
+        id: String,
+        rev: u32,
+        height_px: i32,
+    },
+    Submit {
+        id: String,
+        rev: u32,
+    },
+    Blur {
+        id: String,
+        rev: u32,
+    },
 }
 
 /// Parameters for showing or repositioning the native Android `EditText` overlay.
@@ -434,6 +449,25 @@ mod activity {
             id,
             rev: rev as u32,
             text,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_rocks_zapfast_MainActivity_onNativeInputHeight(
+        mut env: jni::JNIEnv,
+        _class: jni::objects::JClass,
+        id: jni::objects::JString,
+        rev: jni::sys::jint,
+        height_px: jni::sys::jint,
+    ) {
+        let Ok(id) = env.get_string(&id) else {
+            return;
+        };
+        let id = std::borrow::Cow::from(&*id).into_owned();
+        push_native_event(NativeInputEvent::Height {
+            id,
+            rev: rev as u32,
+            height_px,
         });
     }
 

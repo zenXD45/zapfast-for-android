@@ -5719,6 +5719,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "qwen-asr"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "789bcd592e3a6cc91b65cf2b5458a619ddcbe4cf2e2767718584a7f029d1a750"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "r-efi"
 version = "5.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9342,6 +9351,7 @@ dependencies = [
  "phonenumber",
  "png 0.18.1",
  "qrcode",
+ "qwen-asr",
  "rand 0.10.3",
  "rasterlottie",
  "raw-window-handle",

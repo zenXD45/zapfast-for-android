@@ -72,9 +72,10 @@ device.
 | **Your history** | Keep your chats in an encrypted archive on this device, fetch older messages from your phone as you scroll, and export locally saved chat history as text or a ZIP with downloaded attachments. |
 | **Several numbers** | Link more than one WhatsApp number and switch between them in one window. |
 | **Desktop controls** | Use keyboard shortcuts, select and copy text across messages, and stay linked in the tray with notifications. |
-| **Android controls** | Navigate from a bottom bar (`Chats`, `Calls`, `Updates`, `Communities`, account switcher), access `Archived` right above your chats, open `Settings` and secondary folders from the top-right `More` menu, use the top-left Back button, swipe right on a message with a sliding animation to reply, pick gallery photos and videos with Android's Photo Picker, stay connected during phone-number pairing, and receive native message notifications. |
-| **Themes** | Choose light, dark, system appearance, or custom colours. On Omarchy, follow your desktop theme. |
-| **Privacy** | Hide locked chats behind a code, or the whole window behind an app lock. Android hides desktop-only settings (window chrome, tray/login/updater, folder pickers, zoom, and keyboard shortcuts). Nothing goes to a server of ours. |
+| **Android controls** | Floating liquid-glass bottom bar (`Chats`, `Groups`, combined `Updates` / `Communities`, `Calls`, centered `Profile`), floating transparent liquid-glass chat bar, real native Android `EditText` overlay (visible blinking cursor, selection handles, Copy/Paste toolbar, FUTO Keyboard `Ctrl+A`/`C`/`V`/`X`/`Z`, `Ctrl+A`+Backspace, dynamic auto-grow height up to 6 lines), tree-structured Settings with category subpages, `Archived` row above chats, fast 280 ms long-press menus on messages and chats, swipe-to-reply animation, viewport-clamped Emoji/GIF/Sticker picker, Android Photo Picker, and native message notifications. |
+| **On-device transcription** | Transcribe voice messages 100% offline (audio never leaves the device, transcripts stay in memory only). Choose between **Whisper Tiny (Q5_1)** (`~31 MB`, `whisper.cpp`, fast for most phones) and **Qwen3-ASR 1.7B** (`~4.7 GB`, pure-Rust `qwen-asr` NEON engine with int8 encoder/prefill) in **Settings → Transcription**. |
+| **Themes & liquid glass** | Light, dark, system, liquid glass shader themes (GPU backdrop blur, rim refraction, chromatic edge, specular sheen), and a Telegram-style Theme Studio with presets, HSL/swatch/hex editors, and JSON import/export. |
+| **Privacy** | Hide locked chats behind a code, or the whole window behind an app lock. Android hides desktop-only settings (window chrome, tray/login/updater, folder pickers, zoom, keyboard shortcuts, and desktop device pickers). Nothing goes to a server of ours. |
 
 ## Install
 
@@ -98,7 +99,9 @@ The Android APK is built from `android/` with
 [`android/build.sh`](android/build.sh). Set `ANDROID_HOME`, `ANDROID_NDK_HOME`,
 `JAVA_HOME`, and the NDK LLVM toolchain variables (see
 [`.github/workflows/upstream.yml`](.github/workflows/upstream.yml)), then run
-the script; without a release keystore it signs a debug APK.
+`./android/build.sh` for a release APK or `./android/build.sh --dev` for a
+fast incremental debug APK; without a release keystore it signs with the debug
+keystore.
 
 ## Link your phone
 

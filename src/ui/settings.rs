@@ -284,6 +284,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 |ui| {
                     ui.set_width(width);
                     ui.add_space(room.top);
+                    let tree_id = egui::Id::unique("settings-tree-category");
+                    let active_cat = if cfg!(target_os = "android") {
+                        ui.ctx().data(|d| d.get_temp::<String>(tree_id))
+                    } else {
+                        None
+                    };
+                    let filter = Filter::new(&app.settings_search);
+                    let in_subpage = active_cat.is_some() && filter.is_empty();
                     ui.horizontal(|ui| {
                         ui.add_space(room.left);
                         if theme::icon_button(
@@ -296,32 +304,54 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         )
                         .clicked()
                         {
-                            app.actions.push(Action::Open(Page::Chats));
+                            if in_subpage {
+                                ui.ctx().data_mut(|d| d.remove::<String>(tree_id));
+                            } else {
+                                app.actions.push(Action::Open(Page::Chats));
+                            }
                         }
-                        theme::text(
-                            ui,
-                            crate::i18n::gettext(locale, "Settings"),
-                            theme::bold(24.0),
-                            palette.text,
-                        );
+                        let heading = if in_subpage {
+                            active_cat.as_deref().unwrap_or("Settings").to_owned()
+                        } else {
+                            crate::i18n::gettext(locale, "Settings").into_owned()
+                        };
+                        theme::text(ui, heading, theme::bold(24.0), palette.text);
                     });
                     ui.add_space(14.0);
                     search(app, ui);
-                    ui.add_space(6.0);
-                    let filter = Filter::new(&app.settings_search);
-                    let mut found = false;
-                    for section in sections(app) {
-                        found |= section.show(ui, app, &filter);
-                    }
-                    if !found {
-                        ui.add_space(24.0);
-                        theme::paragraph(
-                            ui,
-                            crate::i18n::gettext(locale, "No settings match “{query}”.")
-                                .replace("{query}", app.settings_search.trim()),
-                            theme::regular(14.0),
-                            palette.secondary,
-                        );
+                    ui.add_space(8.0);
+                    let all_sections = sections(app);
+                    if cfg!(target_os = "android") && filter.is_empty() {
+                        if let Some(selected) = active_cat.as_deref() {
+                            let mut found = false;
+                            for section in all_sections {
+                                if section.title.source == selected
+                                    || section.title.shown == selected
+                                {
+                                    found |= section.show(ui, app, &filter);
+                                }
+                            }
+                            if !found {
+                                ui.ctx().data_mut(|d| d.remove::<String>(tree_id));
+                            }
+                        } else {
+                            settings_tree_menu(app, ui, &all_sections, tree_id);
+                        }
+                    } else {
+                        let mut found = false;
+                        for section in all_sections {
+                            found |= section.show(ui, app, &filter);
+                        }
+                        if !found {
+                            ui.add_space(24.0);
+                            theme::paragraph(
+                                ui,
+                                crate::i18n::gettext(locale, "No settings match “{query}”.")
+                                    .replace("{query}", app.settings_search.trim()),
+                                theme::regular(14.0),
+                                palette.secondary,
+                            );
+                        }
                     }
                 },
             );
@@ -1001,6 +1031,21 @@ fn sections(app: &App) -> Vec<Section> {
         },
     );
 
+    let mut transcription = Section::new(translated(locale, "Transcription"));
+    transcription.block(
+        vec![
+            "transcription".into(),
+            "whisper".into(),
+            "qwen".into(),
+            "qwen3".into(),
+            "voice".into(),
+            "speech".into(),
+            "model".into(),
+            "offline".into(),
+        ],
+        |ui, app| transcription_settings(app, ui),
+    );
+
     let mut about_section = Section::new(translated(locale, "About"));
     let mut about_keywords = vec!["ZapFast".into(), translated(locale, "Source code")];
     if !cfg!(target_os = "android") {
@@ -1015,6 +1060,7 @@ fn sections(app: &App) -> Vec<Section> {
             chats,
             notifications,
             privacy,
+            transcription,
             files,
             system,
             about_section,
@@ -1026,11 +1072,276 @@ fn sections(app: &App) -> Vec<Section> {
             notifications,
             devices,
             privacy,
+            transcription,
             system,
             account_section,
             files,
             about_section,
         ]
+    }
+}
+
+/// Icon and short summary shown for each category in Android's Settings tree.
+fn category_meta(app: &App, source: &str) -> (Icon, String) {
+    match source {
+        "Account" => (
+            Icon::User,
+            "Profile, linked devices, switch account".to_owned(),
+        ),
+        "Appearance" => (
+            Icon::Sun,
+            "Theme, liquid glass, font, wallpaper, language".to_owned(),
+        ),
+        "Chats" => (
+            Icon::MessageCircle,
+            "Enter sends, auto-download, history, archive".to_owned(),
+        ),
+        "Notifications" => (Icon::Bell, "Alerts, previews, sounds, groups".to_owned()),
+        "Privacy" => (
+            Icon::Lock,
+            "Read receipts, typing, chat lock, app lock".to_owned(),
+        ),
+        "Transcription" => (
+            Icon::Mic,
+            format!(
+                "{} · {}",
+                app.settings.transcription_model.label(),
+                app.settings.transcription_model.size_label()
+            ),
+        ),
+        "Files" => (Icon::FileText, "Cache, storage, downloads, logs".to_owned()),
+        "System" => (
+            Icon::Settings,
+            "Proxy, GIPHY API key, diagnostics".to_owned(),
+        ),
+        "About" => (Icon::Info, "Version, source code, licenses".to_owned()),
+        _ => (Icon::Settings, String::new()),
+    }
+}
+
+/// Android root Settings menu: clean tappable category rows that drill into
+/// each section's own subpage instead of one long scrolling list.
+fn settings_tree_menu(app: &App, ui: &mut egui::Ui, all_sections: &[Section], tree_id: egui::Id) {
+    let palette = app.palette;
+    Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(theme::RADIUS + 4))
+        .inner_margin(Margin::symmetric(6, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (idx, section) in all_sections.iter().enumerate() {
+                if idx > 0 {
+                    let (line_rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().hline(
+                        (line_rect.left() + 52.0)..=(line_rect.right() - 8.0),
+                        line_rect.center().y,
+                        Stroke::new(1.0, palette.outline.gamma_multiply(0.6)),
+                    );
+                }
+                let (icon, subtitle) = category_meta(app, section.title.source.as_ref());
+                let (row_rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+                if resp.hovered() || resp.is_pointer_button_down_on() {
+                    ui.painter().rect_filled(
+                        row_rect,
+                        CornerRadius::same(theme::RADIUS),
+                        palette.text.gamma_multiply(0.06),
+                    );
+                }
+                let icon_box = Rect::from_center_size(
+                    pos2(row_rect.left() + 26.0, row_rect.center().y),
+                    Vec2::splat(34.0),
+                );
+                ui.painter().rect_filled(
+                    icon_box,
+                    CornerRadius::same(10),
+                    palette.accent.gamma_multiply(0.16),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_center_size(icon_box.center(), Vec2::splat(18.0)))
+                        .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                    |ui| {
+                        theme::icon(ui, icon, 18.0, palette.accent);
+                    },
+                );
+                let text_left = icon_box.right() + 12.0;
+                let text_w = (row_rect.right() - 32.0 - text_left).max(60.0);
+                let title_g = widgets::line(
+                    ui,
+                    section.title.shown.as_ref(),
+                    theme::medium(15.0),
+                    palette.text,
+                    text_w,
+                    1,
+                );
+                let sub_g = widgets::line(
+                    ui,
+                    &subtitle,
+                    theme::regular(12.0),
+                    palette.secondary,
+                    text_w,
+                    1,
+                );
+                let total_h = title_g.size().y + 2.0 + sub_g.size().y;
+                let start_y = row_rect.center().y - total_h * 0.5;
+                title_g.paint(ui, pos2(text_left, start_y), palette.text);
+                sub_g.paint(
+                    ui,
+                    pos2(text_left, start_y + title_g.size().y + 2.0),
+                    palette.secondary,
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_center_size(
+                            pos2(row_rect.right() - 16.0, row_rect.center().y),
+                            Vec2::splat(16.0),
+                        ))
+                        .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                    |ui| {
+                        theme::icon(ui, Icon::ChevronRight, 16.0, palette.dim);
+                    },
+                );
+                if resp.clicked() {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(tree_id, section.title.source.to_string()));
+                }
+            }
+        });
+}
+
+/// On-device transcription model picker (Whisper Tiny Q5_1 vs Qwen3-ASR 1.7B).
+fn transcription_settings(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    theme::paragraph(
+        ui,
+        "Choose the local speech-to-text model used when transcribing voice messages. Audio never leaves your device, and transcripts stay in memory only.",
+        theme::regular(12.5),
+        palette.secondary,
+    );
+    ui.add_space(10.0);
+    for model in crate::settings::TranscriptionModel::ALL {
+        let selected = app.settings.transcription_model == model;
+        let installed = crate::transcribe::is_installed(&app.dirs.state, model);
+        let dl_status = crate::transcribe::download_status(model);
+        let border = if selected {
+            Stroke::new(1.5, palette.accent)
+        } else {
+            Stroke::new(1.0, palette.outline)
+        };
+        Frame::new()
+            .fill(if selected {
+                palette.accent.gamma_multiply(0.08)
+            } else {
+                palette.panel
+            })
+            .stroke(border)
+            .corner_radius(CornerRadius::same(theme::RADIUS))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let pick = ui.radio(selected, "");
+                    if pick.clicked() && !selected {
+                        app.settings.transcription_model = model;
+                        app.actions.push(Action::SettingsChanged);
+                    }
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            theme::text(ui, model.label(), theme::medium(14.0), palette.text);
+                            theme::text(ui, model.size_label(), theme::regular(12.0), palette.dim);
+                            if installed {
+                                theme::text(ui, "Installed", theme::medium(11.5), palette.accent);
+                            }
+                        });
+                        theme::paragraph(
+                            ui,
+                            model.description(),
+                            theme::regular(12.0),
+                            palette.secondary,
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+                match dl_status {
+                    Some(crate::transcribe::DownloadStatus::Downloading {
+                        progress,
+                        file_label,
+                    }) => {
+                        theme::text(
+                            ui,
+                            format!("Downloading {file_label}… {:.0}%", progress * 100.0),
+                            theme::regular(11.5),
+                            palette.secondary,
+                        );
+                        ui.add_space(4.0);
+                        ui.add(egui::ProgressBar::new(progress).desired_height(4.0));
+                        crate::motion::request_frame(ui.ctx());
+                    }
+                    Some(crate::transcribe::DownloadStatus::Failed(err)) => {
+                        theme::paragraph(ui, err, theme::regular(11.5), palette.danger);
+                        ui.add_space(4.0);
+                        if theme::soft_button(
+                            ui,
+                            &palette,
+                            Some(Icon::Download),
+                            "Retry download",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            let ctx = ui.ctx().clone();
+                            crate::transcribe::spawn_download_model(
+                                model,
+                                app.dirs.state.clone(),
+                                move || ctx.request_repaint(),
+                            );
+                        }
+                    }
+                    None => {
+                        ui.horizontal_wrapped(|ui| {
+                            if !selected
+                                && theme::soft_button(
+                                    ui,
+                                    &palette,
+                                    Some(Icon::Check),
+                                    "Use this model",
+                                    false,
+                                )
+                                .clicked()
+                            {
+                                app.settings.transcription_model = model;
+                                app.actions.push(Action::SettingsChanged);
+                            }
+                            if !installed {
+                                if theme::pill_button(ui, &palette, "Download model", true)
+                                    .clicked()
+                                {
+                                    let ctx = ui.ctx().clone();
+                                    crate::transcribe::spawn_download_model(
+                                        model,
+                                        app.dirs.state.clone(),
+                                        move || ctx.request_repaint(),
+                                    );
+                                }
+                            } else if theme::soft_button(
+                                ui,
+                                &palette,
+                                Some(Icon::Trash),
+                                "Delete files",
+                                false,
+                            )
+                            .clicked()
+                            {
+                                let _ = crate::transcribe::delete_model(&app.dirs.state, model);
+                            }
+                        });
+                    }
+                }
+            });
+        ui.add_space(8.0);
     }
 }
 

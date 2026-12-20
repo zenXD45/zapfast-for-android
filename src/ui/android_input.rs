@@ -28,6 +28,18 @@ mod inner {
         Id::unique("android-native-input-state")
     }
 
+    fn height_id(field_id: &str) -> Id {
+        Id::unique(("android-native-input-height", field_id))
+    }
+
+    /// Returns the last native measured height in egui points for `field_id`,
+    /// if the native `EditText` has reported one.
+    pub fn cached_height_pts(ctx: &Context, field_id: &str) -> Option<f32> {
+        let px = ctx.data(|d| d.get_temp::<f32>(height_id(field_id)))?;
+        let ppp = ctx.pixels_per_point().max(0.5);
+        Some((px / ppp).max(1.0))
+    }
+
     /// Converts an egui `Color32` to packed Android ARGB (`0xAARRGGBB`).
     fn argb(c: Color32) -> i32 {
         let [r, g, b, a] = c.to_srgba_unmultiplied();
@@ -179,7 +191,16 @@ mod inner {
                         *text = next.clone();
                         sync.changed = true;
                     }
+                    if next.is_empty() {
+                        ctx.data_mut(|d| d.remove::<f32>(height_id(field_id)));
+                    }
                     st.last_sent_text = next;
+                }
+                NativeInputEvent::Height { id, rev, height_px }
+                    if id == field_id && rev == st.rev && height_px > 0 =>
+                {
+                    ctx.data_mut(|d| d.insert_temp(height_id(field_id), height_px as f32));
+                    ctx.request_repaint();
                 }
                 NativeInputEvent::Submit { id, rev } if id == field_id && rev == st.rev => {
                     sync.submitted = true;
@@ -198,6 +219,9 @@ mod inner {
         // bump rev and push the new value to Java so cursor & text stay in sync.
         if !sync.changed && *text != st.last_sent_text {
             st.rev = st.rev.wrapping_add(1);
+            if text.is_empty() {
+                ctx.data_mut(|d| d.remove::<f32>(height_id(field_id)));
+            }
             st.last_sent_text = text.clone();
             request_focus = false;
         }
@@ -238,4 +262,7 @@ mod inner {
 }
 
 #[cfg(target_os = "android")]
-pub use inner::{FieldSync, activate, begin_frame, deactivate, end_frame, is_active, sync_field};
+pub use inner::{
+    FieldSync, activate, begin_frame, cached_height_pts, deactivate, end_frame, is_active,
+    sync_field,
+};

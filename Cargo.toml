@@ -259,8 +259,14 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "w
 # Clipboard images; egui-winit already carries clipboard text.
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 
+[target.'cfg(unix)'.dependencies]
+# Pure-Rust CPU/NEON Qwen3-ASR inference (mmap'd safetensors, int8 encoder/prefill).
+qwen-asr = { version = "0.11.5", default-features = false, features = ["int8-encoder", "int8-prefill"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["android-native-activity"] }
+# Enable qwen-asr's Android tuning.
+qwen-asr = { version = "0.11.5", default-features = false, features = ["android", "int8-encoder", "int8-prefill"] }
 # The archive key in Android Keystore.
 android-native-keyring-store = "1"
 # Link previews' HTTPS roots: Android has no Java half for the platform verifier.

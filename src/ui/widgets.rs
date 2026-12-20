@@ -1170,10 +1170,16 @@ pub fn search_field(
     {
         let key = format!("search-{id:?}");
         let tapped = pill.clicked();
+        // Use the full pill height so native EditText vertically centers text
+        // and placeholder identically on every Android font scale.
+        let native_rect = Rect::from_min_max(
+            pos2(rect.left() + 34.0, rect.top()),
+            pos2(rect.right() - 30.0, rect.bottom()),
+        );
         let sync = super::android_input::sync_field(
             ui.ctx(),
             &key,
-            field_rect,
+            native_rect,
             text,
             hint,
             false,
@@ -1184,7 +1190,7 @@ pub fn search_field(
             tapped,
         );
         if !sync.active {
-            // Paint static text or placeholder when idle (no floating EditText).
+            // Paint static text or placeholder dead-center inside the pill.
             let shown = if text.is_empty() { hint } else { text.as_str() };
             let color = if text.is_empty() {
                 palette.dim
@@ -1199,11 +1205,12 @@ pub fn search_field(
                 field_rect.width(),
                 1,
             );
-            galley.paint(ui, field_rect.left_top(), color);
+            let y = rect.center().y - galley.size().y * 0.5;
+            galley.paint(ui, pos2(field_rect.left(), y), color);
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
                     search_galley_id(id),
-                    Rect::from_min_size(field_rect.left_top(), galley.size()),
+                    Rect::from_min_size(pos2(field_rect.left(), y), galley.size()),
                 );
             });
         }

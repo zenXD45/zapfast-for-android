@@ -425,6 +425,42 @@ pub enum NotificationSound {
     Custom(std::path::PathBuf),
 }
 
+/// Local on-device voice message transcription model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptionModel {
+    #[default]
+    WhisperTiny,
+    Qwen3Asr17B,
+}
+
+impl TranscriptionModel {
+    pub const ALL: [Self; 2] = [Self::WhisperTiny, Self::Qwen3Asr17B];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WhisperTiny => "Whisper Tiny (Q5_1)",
+            Self::Qwen3Asr17B => "Qwen3-ASR 1.7B",
+        }
+    }
+
+    pub fn size_label(self) -> &'static str {
+        match self {
+            Self::WhisperTiny => "~31 MB",
+            Self::Qwen3Asr17B => "~4.7 GB",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::WhisperTiny => "Fast, compact multilingual model. Recommended for most phones.",
+            Self::Qwen3Asr17B => {
+                "Qwen/Qwen3-ASR-1.7B pure-Rust CPU/NEON engine. Highest accuracy across 30+ languages and dialects; requires ~4.7 GB storage and 8+ GB RAM."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -572,6 +608,9 @@ pub struct Settings {
     /// The microphone, speaker and camera picked in Settings, for recording,
     /// playback and calls alike.
     pub devices: DevicePreferences,
+    /// Selected local on-device voice message transcription model.
+    #[serde(default)]
+    pub transcription_model: TranscriptionModel,
 }
 
 /// The devices picked in Settings, each by the system's own id for it
@@ -744,6 +783,7 @@ impl Default for Settings {
             window_y: None,
             window_maximized: false,
             devices: DevicePreferences::default(),
+            transcription_model: TranscriptionModel::default(),
         }
     }
 }

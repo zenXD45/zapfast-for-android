@@ -10983,7 +10983,8 @@ impl App {
                 ) {
                     return;
                 }
-                if let Some(model) = crate::transcribe::find_model(&self.dirs.state) {
+                let model = self.settings.transcription_model;
+                if let Some(model_path) = crate::transcribe::find_model(&self.dirs.state, model) {
                     self.transcripts
                         .insert(key, crate::transcribe::TranscriptState::Running);
                     let waker = self.waker.clone();
@@ -10992,6 +10993,7 @@ impl App {
                         message,
                         path,
                         model,
+                        model_path,
                         self.transcribe_tx.clone(),
                         move || waker.wake(),
                     );
@@ -11006,6 +11008,7 @@ impl App {
                 path,
             } => {
                 let key = (chat.clone(), message.clone());
+                let model = self.settings.transcription_model;
                 self.transcripts.insert(
                     key,
                     crate::transcribe::TranscriptState::DownloadingModel { progress: 0.0 },
@@ -11015,6 +11018,7 @@ impl App {
                     chat,
                     message,
                     path,
+                    model,
                     self.dirs.state.clone(),
                     self.transcribe_tx.clone(),
                     move || waker.wake(),

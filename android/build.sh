@@ -65,6 +65,8 @@ if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
     export GGML_OPENMP=OFF
     export GGML_NATIVE=OFF
 fi
+# qwen-asr's AArch64 NEON int8 kernels emit ARMv8.2-A `sdot` inline asm.
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+dotprod"
 (cd "$here" && cargo apk build "${cargo_flags[@]}" --lib)
 
 # cargo-apk cannot declare an application provider, and opening a received

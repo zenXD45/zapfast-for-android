@@ -57,6 +57,12 @@ const MESSAGES_BUBBLE_MARGIN: Margin = Margin {
 const SELECT_BOX: f32 = 18.0;
 const SELECT_GUTTER: f32 = SELECT_BOX + 14.0;
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("selected-transcription-model"),
+            app.settings.transcription_model,
+        );
+    });
     let Some(chat) = app.current_chat().cloned() else {
         super::banner(app, ui);
         super::voice_bar::show(app, ui);
@@ -2026,12 +2032,24 @@ fn composer_body(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Opt
         })
         // The text's own height last frame: the editor's box adds its margin.
         .or_else(|| {
-            ui.ctx()
-                .data(|data| data.get_temp::<Rect>(composer_text_id()))
-                .map(|painted| painted.height())
+            #[cfg(target_os = "android")]
+            {
+                super::android_input::cached_height_pts(ui.ctx(), "composer-text")
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                ui.ctx()
+                    .data(|data| data.get_temp::<Rect>(composer_text_id()))
+                    .map(|painted| painted.height())
+            }
         })
         .unwrap_or(line_height)
-        .clamp(min_text_height, min_text_height * 6.0);
+        .clamp(
+            min_text_height,
+            (ui.ctx().content_rect().height() * 0.28)
+                .max(min_text_height * 2.0)
+                .min(min_text_height * 6.0),
+        );
     let row_height = (text_height + 2.0 * field_margin).max(line);
     let pill_slot = glass_pill.then(|| ui.painter().add(egui::Shape::Noop));
     let render_pill = |ui: &mut egui::Ui| {
@@ -2171,9 +2189,15 @@ fn composer_body(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Opt
                                     };
                                     #[cfg(target_os = "android")]
                                     {
+                                        // Use the full row band so single-line placeholder & text sit
+                                        // dead-center with the +, emoji, and send buttons, and grow
+                                        // smoothly to match the native EditText's measured height.
                                         let field_rect = Rect::from_min_size(
-                                            ui.cursor().min,
-                                            vec2(wrap.max(40.0), text_height + overhang),
+                                            pos2(
+                                                ui.cursor().min.x,
+                                                ui.cursor().min.y - (top - f32::from(margin.top)),
+                                            ),
+                                            vec2(wrap.max(40.0), row_height),
                                         );
                                         let resp = ui.allocate_rect(field_rect, Sense::click());
                                         let want_focus = app.focus_composer
@@ -2228,14 +2252,9 @@ fn composer_body(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Opt
                                                 wrap.max(40.0),
                                                 6,
                                             );
-                                            galley.paint(
-                                                ui,
-                                                pos2(
-                                                    field_rect.left(),
-                                                    field_rect.top() + f32::from(margin.top),
-                                                ),
-                                                color,
-                                            );
+                                            let y = (field_rect.center().y - galley.size().y * 0.5)
+                                                .max(field_rect.top());
+                                            galley.paint(ui, pos2(field_rect.left(), y), color);
                                         }
                                         if sync.changed {
                                             app.actions.push(Action::Composing {
@@ -13674,9 +13693,21 @@ fn voice_player(
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.set_max_width(width.max(140.0));
+                        let selected_model = ui
+                            .ctx()
+                            .data(|d| {
+                                d.get_temp::<crate::settings::TranscriptionModel>(egui::Id::unique(
+                                    "selected-transcription-model",
+                                ))
+                            })
+                            .unwrap_or_default();
                         theme::paragraph(
                             ui,
-                            "Local transcription runs 100% offline. Download the Whisper tiny model (~31 MB) once?",
+                            format!(
+                                "Local transcription runs 100% offline. Download {} ({}) once?",
+                                selected_model.label(),
+                                selected_model.size_label(),
+                            ),
                             theme::regular(11.5),
                             palette.secondary,
                         );
