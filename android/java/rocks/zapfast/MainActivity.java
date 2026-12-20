@@ -757,14 +757,18 @@ public class MainActivity extends NativeActivity {
             super.onDestroy();
             return;
         }
-        super.onDestroy();
+        // Signal Rust & stop LinkService BEFORE super.onDestroy() so
+        // android_activity::on_destroy never deadlocks the main thread waiting
+        // on a still-running background loop or causes a 20 s LinkService ANR.
         LinkService.stop(this);
-        // Saving waits on the backends, so it must not run on the thread
-        // Android watches for ANRs. The process ends once it is done.
         new Thread(() -> {
-            destroyed();
+            try {
+                Thread.sleep(3000);
+            } catch (InterruptedException ignored) {}
             android.os.Process.killProcess(android.os.Process.myPid());
-        }, "zapfast-destroy").start();
+        }, "zapfast-destroy-watchdog").start();
+        new Thread(MainActivity::destroyed, "zapfast-destroy").start();
+        super.onDestroy();
     }
 
     @Override
