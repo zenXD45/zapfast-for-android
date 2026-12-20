@@ -4928,6 +4928,12 @@ impl App {
                 let in_starred = self.starred.iter().any(|entry| {
                     entry.message.chat == message.chat && entry.message.id == message.id
                 });
+                if matches!(message.content, Content::Revoked)
+                    && self.settings.advanced.anti_revoke_messages
+                {
+                    // Preserve already-received message content locally when Anti-Revoke is on.
+                    return;
+                }
                 if matches!(message.content, Content::Revoked) {
                     // A revoke for everyone arrives as an update, not as a
                     // deletion. The star it still holds would keep the row
@@ -7000,7 +7006,9 @@ impl App {
         // Clear local unread state regardless of receipt settings.
         self.backend.send(Command::MarkRead {
             chat: chat.to_owned(),
-            receipts: self.account().settings.send_read_receipts,
+            receipts: self.account().settings.send_read_receipts
+                && !self.settings.advanced.ghost_mode
+                && !self.settings.advanced.hide_blue_ticks,
         });
     }
 
@@ -7422,6 +7430,8 @@ impl App {
         self.last_keystroke = Some(Instant::now());
         if !self.composing
             && self.account().settings.send_typing
+            && !self.settings.advanced.ghost_mode
+            && !self.settings.advanced.hide_typing
             && let Some(chat) = self.open_chat.clone()
         {
             self.composing = true;
@@ -8571,7 +8581,9 @@ impl App {
                     .find(|status| seen && status.id == id && !status.viewed)
                 {
                     status.viewed = true;
-                    let receipts = self.account().settings.send_read_receipts;
+                    let receipts = self.account().settings.send_read_receipts
+                        && !self.settings.advanced.ghost_mode
+                        && !self.settings.advanced.hide_blue_ticks;
                     self.backend.send(Command::MarkStatusViewed {
                         id,
                         sender,
@@ -12600,7 +12612,9 @@ impl App {
             chat,
             message,
             sender,
-            receipts: self.account().settings.send_read_receipts,
+            receipts: self.account().settings.send_read_receipts
+                && !self.settings.advanced.ghost_mode
+                && !self.settings.advanced.hide_blue_ticks,
         });
     }
 

@@ -275,13 +275,37 @@ mod clock_preference {
     }
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static FORCE_12H_CLOCK: AtomicBool = AtomicBool::new(false);
+static SHOW_SECONDS: AtomicBool = AtomicBool::new(false);
+
+/// Updates live timestamp formatting overrides from **Settings → Advanced**.
+pub fn set_clock_prefs(force_12h: bool, show_seconds: bool) {
+    FORCE_12H_CLOCK.store(force_12h, Ordering::Relaxed);
+    SHOW_SECONDS.store(show_seconds, Ordering::Relaxed);
+}
+
 /// Time of day on the system's clock, such as "14:05" or "2:05 PM".
 fn hour_minute(when: &ZonedDateTime) -> String {
-    time_of_day(when.hour(), when.minute(), twelve_hour_clock())
+    let twelve = FORCE_12H_CLOCK.load(Ordering::Relaxed) || twelve_hour_clock();
+    let secs = SHOW_SECONDS.load(Ordering::Relaxed);
+    time_of_day_ex(when.hour(), when.minute(), when.second(), twelve, secs)
 }
 
 /// Formats an hour and minute of day as 24-hour "14:05" or 12-hour "2:05 PM".
+#[cfg_attr(not(test), allow(dead_code))]
 fn time_of_day(hour: i8, minute: i8, twelve_hour: bool) -> String {
+    time_of_day_ex(hour, minute, 0, twelve_hour, false)
+}
+
+fn time_of_day_ex(
+    hour: i8,
+    minute: i8,
+    second: i8,
+    twelve_hour: bool,
+    show_seconds: bool,
+) -> String {
     if twelve_hour {
         let (hour, meridiem) = match hour {
             0 => (12, "AM"),
@@ -289,7 +313,13 @@ fn time_of_day(hour: i8, minute: i8, twelve_hour: bool) -> String {
             12 => (12, "PM"),
             _ => (hour - 12, "PM"),
         };
-        format!("{hour}:{minute:02} {meridiem}")
+        if show_seconds {
+            format!("{hour}:{minute:02}:{second:02} {meridiem}")
+        } else {
+            format!("{hour}:{minute:02} {meridiem}")
+        }
+    } else if show_seconds {
+        format!("{hour:02}:{minute:02}:{second:02}")
     } else {
         format!("{hour:02}:{minute:02}")
     }

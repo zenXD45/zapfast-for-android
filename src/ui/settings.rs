@@ -1052,6 +1052,33 @@ fn sections(app: &App) -> Vec<Section> {
         |ui, app| transcription_settings(app, ui),
     );
 
+    let mut advanced = Section::new(translated(locale, "Advanced"));
+    advanced.block(
+        vec![
+            "advanced".into(),
+            "ghost".into(),
+            "privacy".into(),
+            "blue ticks".into(),
+            "typing".into(),
+            "recording".into(),
+            "anti revoke".into(),
+            "deleted".into(),
+            "archived".into(),
+            "tabs".into(),
+            "channels".into(),
+            "12 hour".into(),
+            "seconds".into(),
+            "timestamp".into(),
+            "lite mode".into(),
+            "animations".into(),
+            "reaction".into(),
+            "sticker".into(),
+            "english".into(),
+            "stamp".into(),
+        ],
+        |ui, app| advanced_settings(app, ui),
+    );
+
     let mut about_section = Section::new(translated(locale, "About"));
     let mut about_keywords = vec!["ZapFast".into(), translated(locale, "Source code")];
     if !cfg!(target_os = "android") {
@@ -1067,6 +1094,7 @@ fn sections(app: &App) -> Vec<Section> {
             notifications,
             privacy,
             transcription,
+            advanced,
             files,
             system,
             about_section,
@@ -1079,6 +1107,7 @@ fn sections(app: &App) -> Vec<Section> {
             devices,
             privacy,
             transcription,
+            advanced,
             system,
             account_section,
             files,
@@ -1114,6 +1143,10 @@ fn category_meta(app: &App, source: &str) -> (Icon, String) {
                 app.settings.transcription_model.label(),
                 app.settings.transcription_model.size_label()
             ),
+        ),
+        "Advanced" => (
+            Icon::Shield,
+            "Ghost mode, anti-revoke, timestamps, home & lite mode".to_owned(),
         ),
         "Files" => (Icon::FileText, "Cache, storage, downloads, logs".to_owned()),
         "System" => (
@@ -1216,6 +1249,222 @@ fn settings_tree_menu(app: &App, ui: &mut egui::Ui, all_sections: &[Section], tr
                 }
             }
         });
+}
+
+/// Grouped local privacy, home screen, timestamp, interaction, and
+/// performance tweaks. Strictly excludes automation, spoofing, and third-party
+/// message forwarding.
+fn advanced_settings(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let mut changed = false;
+
+    let group_heading = |ui: &mut egui::Ui, title: &str| {
+        ui.add_space(6.0);
+        theme::text(ui, title, theme::semibold(13.5), palette.accent);
+        ui.add_space(6.0);
+    };
+    let toggle =
+        |ui: &mut egui::Ui, label: &str, desc: &str, value: &mut bool, changed: &mut bool| {
+            let prev = *value;
+            widgets::setting_compact_row(ui, &palette, label, desc, 64.0, |ui| {
+                widgets::switch(ui, value);
+            });
+            if *value != prev {
+                *changed = true;
+            }
+        };
+
+    group_heading(ui, "Privacy");
+    toggle(
+        ui,
+        "Ghost mode",
+        "Master switch hiding outgoing read receipts, typing, and recording indicators.",
+        &mut app.settings.advanced.ghost_mode,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Hide blue ticks",
+        "Stop sending read receipts for messages, statuses, and voice notes.",
+        &mut app.settings.advanced.hide_blue_ticks,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Hide typing indicator",
+        "Do not tell contacts while you are typing.",
+        &mut app.settings.advanced.hide_typing,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Hide recording audio",
+        "Do not tell contacts while you are recording a voice message.",
+        &mut app.settings.advanced.hide_recording,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Anti-revoke messages",
+        "Keep already-received message content when a sender deletes it for everyone.",
+        &mut app.settings.advanced.anti_revoke_messages,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Expand long messages",
+        "Show long messages in full without collapsing behind a preview.",
+        &mut app.settings.advanced.expand_long_messages,
+        &mut changed,
+    );
+
+    group_heading(ui, "Home screen");
+    toggle(
+        ui,
+        "Hide archived chats row",
+        "Hide the pinned Archived row at the top of the Android chat list.",
+        &mut app.settings.advanced.hide_archived_row,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Hide bottom navigation bar",
+        "Hide the floating tab capsule on the home screen for extra space.",
+        &mut app.settings.advanced.hide_bottom_tabs,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Hide channels",
+        "Hide broadcast channels from chat and updates lists.",
+        &mut app.settings.advanced.hide_channels,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Show online dot",
+        "Display a green indicator on online contacts in the chat list.",
+        &mut app.settings.advanced.show_online_dot,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "List & page animations",
+        "Play smooth slide transitions when opening chats, archives, tabs, and Settings.",
+        &mut app.settings.advanced.list_animations,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Lite mode",
+        "Disable slide animations and visual effects for maximum smoothness on 4 GB RAM phones.",
+        &mut app.settings.advanced.lite_mode,
+        &mut changed,
+    );
+
+    group_heading(ui, "General & timestamps");
+    toggle(
+        ui,
+        "12-hour clock",
+        "Format message times as 7:15 AM instead of 07:15.",
+        &mut app.settings.advanced.time_12h,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Show seconds on timestamps",
+        "Include seconds on message times (e.g. 07:15:42).",
+        &mut app.settings.advanced.timestamp_seconds,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Force English",
+        "Keep the interface in English regardless of device language.",
+        &mut app.settings.advanced.force_english,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Stamp copied messages",
+        "Include sender and timestamp when copying message text.",
+        &mut app.settings.advanced.stamp_copied_messages,
+        &mut changed,
+    );
+    toggle(
+        ui,
+        "Menu icons",
+        "Show icons alongside actions in popup menus.",
+        &mut app.settings.advanced.menu_icons,
+        &mut changed,
+    );
+
+    group_heading(ui, "Interactions");
+    toggle(
+        ui,
+        "Double-tap to react",
+        "Double-tapping a message reacts with your chosen emoji instead of replying.",
+        &mut app.settings.advanced.double_tap_react,
+        &mut changed,
+    );
+    ui.horizontal_wrapped(|ui| {
+        theme::text(
+            ui,
+            "Quick reaction:",
+            theme::medium(13.0),
+            palette.secondary,
+        );
+        for emoji in ["❤️", "👍", "😂", "🔥", "😮", "🙏"] {
+            let active = app.settings.advanced.quick_react_emoji == emoji;
+            if theme::soft_button(ui, &palette, None, emoji, active).clicked() {
+                app.settings.advanced.quick_react_emoji = emoji.to_owned();
+                changed = true;
+            }
+        }
+    });
+    ui.add_space(10.0);
+    toggle(
+        ui,
+        "Confirm before sending sticker",
+        "Prevent accidental sticker taps by asking first.",
+        &mut app.settings.advanced.confirm_sticker_send,
+        &mut changed,
+    );
+
+    group_heading(ui, "Customization & media");
+    ui.horizontal_wrapped(|ui| {
+        if theme::soft_button(ui, &palette, Some(Icon::Sun), "Open Theme Studio", false).clicked() {
+            app.actions.push(Action::Open(Page::ThemeEditor));
+        }
+        if theme::soft_button(ui, &palette, Some(Icon::Mic), "Transcription models", false)
+            .clicked()
+        {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::unique("settings-tree-category"),
+                    "Transcription".to_owned(),
+                )
+            });
+        }
+    });
+    ui.add_space(8.0);
+    theme::paragraph(
+        ui,
+        "Not included by design: automation/Tasker hooks, third-party translators (Google Translate), device spoofing, cloud backup bypasses, or server-enforced WhatsApp limits.",
+        theme::regular(11.5),
+        palette.dim,
+    );
+
+    if changed {
+        crate::util::set_clock_prefs(
+            app.settings.advanced.time_12h,
+            app.settings.advanced.timestamp_seconds,
+        );
+        widgets::set_slide_animations(
+            app.settings.advanced.list_animations && !app.settings.advanced.lite_mode,
+        );
+        app.actions.push(Action::SettingsChanged);
+    }
 }
 
 /// On-device transcription model picker (Whisper Tiny Q5_1 vs Qwen3-ASR 1.7B).

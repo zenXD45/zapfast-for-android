@@ -394,7 +394,7 @@ pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
             // Soft floating shadow beneath the capsule.
             let shadow = palette.float_shadow().as_shape(full, corners);
             ui.painter().add(shadow);
-            if palette.glass {
+            if palette.glass && !app.settings.advanced.lite_mode {
                 // Real GPU liquid-glass blur & refraction over scrolling rows below.
                 let tint = if palette.dark {
                     egui::Color32::from_rgba_unmultiplied(18, 24, 32, 90)

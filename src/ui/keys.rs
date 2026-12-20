@@ -363,6 +363,12 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             actions.push(Action::Open(Page::Settings));
         } else if app.page == Page::Settings && !app.settings_search.is_empty() {
             actions.push(Action::SearchSettings(String::new()));
+        } else if app.page == Page::Settings
+            && ctx
+                .data(|d| d.get_temp::<String>(egui::Id::unique("settings-tree-category")))
+                .is_some()
+        {
+            ctx.data_mut(|d| d.remove::<String>(egui::Id::unique("settings-tree-category")));
         } else if app.page == Page::Calls && app.new_call {
             actions.push(Action::ShowNewCall(false));
         } else if app.page == Page::Updates && app.status_composing {

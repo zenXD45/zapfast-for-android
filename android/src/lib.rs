@@ -9,6 +9,9 @@
 #[cfg(any(target_os = "android", test))]
 mod background;
 
+#[cfg(target_os = "android")]
+static EGUI_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
 /// The long-lived app, drawn by eframe for as long as the activity lives.
 #[cfg(target_os = "android")]
 struct Window {
@@ -17,6 +20,8 @@ struct Window {
     display: winit::platform::android::activity::AndroidApp,
     /// The system bars and keyboard in physical pixels, as last measured.
     insets: Option<(i32, i32, i32, i32)>,
+    /// Last live IME bottom inset in pixels so keyboard movement bypasses `near()`.
+    last_ime: i32,
     /// Whether the window shrank in the last frame, so the keyboard's own
     /// animation pins to the newest message once, not on every frame.
     shrinking: bool,
@@ -135,13 +140,15 @@ impl eframe::App for Window {
         // shift the whole interface on every frame, which reads as shaking.
         let _ = screen;
         let ime = zapfast::android::ime_bottom_px();
+        let ime_changed = ime != self.last_ime;
+        self.last_ime = ime;
         if let Some(measured) = system_bar_insets(&self.display) {
             let with_ime = (measured.0, measured.1, measured.2, measured.3.max(ime));
             self.insets = Some(match self.insets {
-                Some(last) if near(last, with_ime) => last,
+                Some(last) if !ime_changed && near(last, with_ime) => last,
                 _ => with_ime,
             });
-        } else if ime > 0 {
+        } else if ime > 0 || ime_changed {
             let last = self.insets.unwrap_or((0, 0, 0, 0));
             self.insets = Some((last.0, last.1, last.2, last.3.max(ime)));
         }
@@ -310,11 +317,17 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
         ..Default::default()
     };
     let wake_ctrl = handle.create_waker();
-    zapfast::android::set_ctrl_waker(move || wake_ctrl.wake());
+    zapfast::android::set_ctrl_waker(move || {
+        wake_ctrl.wake();
+        if let Some(ctx) = EGUI_CTX.get() {
+            ctx.request_repaint();
+        }
+    });
     let result = eframe::run_native(
         "ZapFast",
         options,
         Box::new(move |cc| {
+            let _ = EGUI_CTX.set(cc.egui_ctx.clone());
             app.attach(&cc.egui_ctx);
             let app = std::sync::Arc::new(std::sync::Mutex::new(app));
             background::install(std::sync::Arc::clone(&app), background_waker);
@@ -322,6 +335,7 @@ fn android_main(handle: winit::platform::android::activity::AndroidApp) {
                 app,
                 display: handle,
                 insets: None,
+                last_ime: 0,
                 shrinking: false,
                 shown_chat: None,
                 last_height: None,

@@ -35,6 +35,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -298,6 +299,35 @@ public class MainActivity extends NativeActivity {
                 }
                 return v.onApplyWindowInsets(insets);
             });
+            decor.setWindowInsetsAnimationCallback(
+                new WindowInsetsAnimation.Callback(
+                    WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                    @Override
+                    public WindowInsets onProgress(
+                        WindowInsets insets,
+                        java.util.List<WindowInsetsAnimation> runningAnimations
+                    ) {
+                        int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                        if (imeBottom != lastImeBottomPx) {
+                            lastImeBottomPx = imeBottom;
+                            onImeInsetChanged(imeBottom);
+                        }
+                        return insets;
+                    }
+
+                    @Override
+                    public void onEnd(WindowInsetsAnimation animation) {
+                        WindowInsets wi = decor.getRootWindowInsets();
+                        if (wi != null) {
+                            int imeBottom = wi.getInsets(WindowInsets.Type.ime()).bottom;
+                            if (imeBottom != lastImeBottomPx) {
+                                lastImeBottomPx = imeBottom;
+                                onImeInsetChanged(imeBottom);
+                            }
+                        }
+                    }
+                }
+            );
         }
         decor.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
             Rect visible = new Rect();

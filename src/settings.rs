@@ -425,6 +425,84 @@ pub enum NotificationSound {
     Custom(std::path::PathBuf),
 }
 
+/// Opt-in advanced preferences exposed under **Settings → Advanced**.
+/// Every option here is implemented locally without automation, spoofing,
+/// or third-party message forwarding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedSettings {
+    // --- Privacy ---
+    /// Master switch that suppresses outgoing read receipts, typing, and recording indicators.
+    pub ghost_mode: bool,
+    /// Suppress outgoing read receipts (blue ticks).
+    pub hide_blue_ticks: bool,
+    /// Suppress outgoing "typing…" indicators.
+    pub hide_typing: bool,
+    /// Suppress outgoing "recording audio…" indicators.
+    pub hide_recording: bool,
+    /// Preserve already-received message content when the sender deletes it for everyone.
+    pub anti_revoke_messages: bool,
+    /// Display long messages in full instead of collapsing behind "Read more".
+    pub expand_long_messages: bool,
+    // --- Home Screen ---
+    /// Hide the pinned Archived row at the top of the Android chat list.
+    pub hide_archived_row: bool,
+    /// Hide the floating bottom navigation capsule on the home screen.
+    pub hide_bottom_tabs: bool,
+    /// Hide broadcast channels from the Chats / Updates views.
+    pub hide_channels: bool,
+    /// Show a green online dot on contacts' avatars in the chat list when online.
+    pub show_online_dot: bool,
+    /// Play horizontal slide transitions when opening chats, archives, tabs, and Settings pages.
+    pub list_animations: bool,
+    /// Disable GPU glass blur, shadows, and slide transitions for faster rendering on 4 GB phones.
+    pub lite_mode: bool,
+    // --- General & Timestamps ---
+    /// Format timestamps in 12-hour clock (`7:15 AM`) instead of 24-hour (`07:15`).
+    pub time_12h: bool,
+    /// Append seconds (`:42`) to message timestamps.
+    pub timestamp_seconds: bool,
+    /// Force English UI text regardless of system locale.
+    pub force_english: bool,
+    /// Append `[sender · time]` when copying a message from the menu.
+    pub stamp_copied_messages: bool,
+    /// Double-tap a message to send your quick reaction instead of quoting a reply.
+    pub double_tap_react: bool,
+    /// Emoji used by double-tap to react.
+    pub quick_react_emoji: String,
+    /// Ask for confirmation before sending a sticker.
+    pub confirm_sticker_send: bool,
+    /// Show icons beside popup menu actions.
+    pub menu_icons: bool,
+}
+
+impl Default for AdvancedSettings {
+    fn default() -> Self {
+        Self {
+            ghost_mode: false,
+            hide_blue_ticks: false,
+            hide_typing: false,
+            hide_recording: false,
+            anti_revoke_messages: false,
+            expand_long_messages: false,
+            hide_archived_row: false,
+            hide_bottom_tabs: false,
+            hide_channels: false,
+            show_online_dot: true,
+            list_animations: true,
+            lite_mode: false,
+            time_12h: false,
+            timestamp_seconds: false,
+            force_english: false,
+            stamp_copied_messages: false,
+            double_tap_react: false,
+            quick_react_emoji: "❤️".to_owned(),
+            confirm_sticker_send: false,
+            menu_icons: true,
+        }
+    }
+}
+
 /// Local on-device voice message transcription model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -619,6 +697,9 @@ pub struct Settings {
     /// Selected local on-device voice message transcription model.
     #[serde(default)]
     pub transcription_model: TranscriptionModel,
+    /// Optional local privacy, home screen, general, and interaction tweaks.
+    #[serde(default)]
+    pub advanced: AdvancedSettings,
 }
 
 /// The devices picked in Settings, each by the system's own id for it
@@ -792,6 +873,7 @@ impl Default for Settings {
             window_maximized: false,
             devices: DevicePreferences::default(),
             transcription_model: TranscriptionModel::default(),
+            advanced: AdvancedSettings::default(),
         }
     }
 }

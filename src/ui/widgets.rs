@@ -1363,6 +1363,14 @@ pub fn fast_long_press(ui: &Ui, response: &egui::Response) -> bool {
     false
 }
 
+static SLIDE_ANIMATIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Enables or disables Android horizontal slide transitions (controlled by
+/// **Settings → Advanced → List animations / Lite mode**).
+pub fn set_slide_animations(enabled: bool) {
+    SLIDE_ANIMATIONS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Smooth horizontal slide + fade transition when switching views or subpages
 /// on Android (`direction > 0.0` slides in from the right, `< 0.0` from left).
 /// Only animates when `state_key` changes; steady frames pay zero cost.
@@ -1373,7 +1381,8 @@ pub fn slide_in<K: PartialEq + Clone + Send + Sync + 'static>(
     direction: f32,
     add: impl FnOnce(&mut Ui),
 ) {
-    if !cfg!(target_os = "android") {
+    if !cfg!(target_os = "android") || !SLIDE_ANIMATIONS.load(std::sync::atomic::Ordering::Relaxed)
+    {
         add(ui);
         return;
     }

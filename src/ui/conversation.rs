@@ -57,10 +57,24 @@ const MESSAGES_BUBBLE_MARGIN: Margin = Margin {
 const SELECT_BOX: f32 = 18.0;
 const SELECT_GUTTER: f32 = SELECT_BOX + 14.0;
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    crate::util::set_clock_prefs(
+        app.settings.advanced.time_12h,
+        app.settings.advanced.timestamp_seconds,
+    );
+    super::widgets::set_slide_animations(
+        app.settings.advanced.list_animations && !app.settings.advanced.lite_mode,
+    );
     ui.ctx().data_mut(|d| {
         d.insert_temp(
             egui::Id::unique("selected-transcription-model"),
             app.settings.transcription_model,
+        );
+        d.insert_temp(
+            egui::Id::unique("advanced-double-tap-react"),
+            (
+                app.settings.advanced.double_tap_react,
+                app.settings.advanced.quick_react_emoji.clone(),
+            ),
         );
     });
     let Some(chat) = app.current_chat().cloned() else {
@@ -6785,12 +6799,25 @@ fn call_menu(
     }
 }
 
-/// Starts a reply when the response was double-clicked, as the menu's "Reply".
+/// Starts a reply (or reacts with the quick emoji when Double-tap to react
+/// is enabled in **Settings → Advanced**) on double-click.
 fn reply_on_double_click(response: &egui::Response, message: &Message, actions: &mut Vec<Action>) {
     if response.double_clicked()
         && !matches!(message.content, Content::Revoked | Content::Call { .. })
     {
-        actions.push(Action::Reply(message.id.clone()));
+        if let Some((true, emoji)) = response
+            .ctx
+            .data(|d| d.get_temp::<(bool, String)>(egui::Id::unique("advanced-double-tap-react")))
+            && !emoji.is_empty()
+        {
+            actions.push(Action::React {
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+                emoji,
+            });
+        } else {
+            actions.push(Action::Reply(message.id.clone()));
+        }
     }
 }
 

@@ -61,7 +61,7 @@ pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
         });
     // Render the floating liquid-glass bar after the list so scrolling rows
     // blur and refract visibly underneath it.
-    if cfg!(target_os = "android") {
+    if cfg!(target_os = "android") && !app.settings.advanced.hide_bottom_tabs {
         super::rail::show_bottom(app, ui);
     }
 }
@@ -1336,6 +1336,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         && !app.show_archived
         && app.chat_filter == ChatFilter::All
         && app.archived_count() > 0
+        && !app.settings.advanced.hide_archived_row
     {
         archived_row(app, ui);
     }
@@ -1455,7 +1456,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                 app.actions.push(Action::KeepUnread(chat.id.clone()));
             }
         }
-        if cfg!(target_os = "android") {
+        if cfg!(target_os = "android") && !app.settings.advanced.hide_bottom_tabs {
             ui.add_space(super::rail::BOTTOM_FLOATING_RESERVE);
         }
     });
