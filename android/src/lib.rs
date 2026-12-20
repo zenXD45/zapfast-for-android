@@ -131,6 +131,26 @@ impl eframe::App for Window {
     /// egui-winit reports the safe area on iOS only; on Android the app pads
     /// itself out from under the status bar and the navigation bar.
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let (back, more) = zapfast::android::take_back_request();
+        if back {
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            if more {
+                ctx.request_repaint();
+            }
+        }
         let Some(screen) = input.screen_rect else {
             return;
         };
@@ -203,6 +223,7 @@ impl eframe::App for Window {
         zapfast::ui::android_input::begin_frame(root.ctx());
         app.frame_ui(&mut root);
         zapfast::ui::android_input::end_frame(root.ctx());
+        zapfast::android::set_can_go_back(zapfast::ui::keys::can_go_back(&app, root.ctx()));
         // egui-winit on Android does not forward Copy/Cut output to Android's
         // ClipboardManager, so mirror CopyText commands there directly.
         let copied: Vec<String> = ui.ctx().output(|out| {

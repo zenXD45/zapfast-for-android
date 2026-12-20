@@ -79,6 +79,9 @@ mod activity {
     static NATIVE_INPUT_EVENTS: Mutex<Vec<NativeInputEvent>> = Mutex::new(Vec::new());
     /// Live Android soft-keyboard bottom inset in physical pixels.
     static IME_BOTTOM_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static BACK_REQUESTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static LAST_CAN_GO_BACK: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     /// Wakes the native event loop when native EditText events arrive from Java.
     static CTRL_WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
@@ -517,6 +520,62 @@ mod activity {
         });
     }
 
+    /// Pops one queued Android Back press, returning whether any more remain.
+    pub fn take_back_request() -> (bool, bool) {
+        let mut prev = 0u32;
+        let _ = BACK_REQUESTED.fetch_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |n| {
+                prev = n;
+                n.checked_sub(1)
+            },
+        );
+        (prev > 0, prev > 1)
+    }
+
+    /// Tells `MainActivity` whether ZapFast has an in-app screen/menu/overlay
+    /// to step back through. Only calls JNI when the value actually changes.
+    pub fn set_can_go_back(can_go_back: bool) {
+        use jni::objects::{JObject, JValue};
+
+        if LAST_CAN_GO_BACK.swap(can_go_back, std::sync::atomic::Ordering::AcqRel) == can_go_back {
+            return;
+        }
+        let Some((vm, activity)) = APP.get().copied() else {
+            return;
+        };
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw((vm as *mut jni::sys::JavaVM).cast()) })
+        else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        // SAFETY: the pointer came from the live activity given to the entry.
+        let activity = unsafe { JObject::from_raw(activity as jni::sys::jobject) };
+        if let Err(error) = env.call_method(
+            &activity,
+            "setCanGoBack",
+            "(Z)V",
+            &[JValue::Bool(u8::from(can_go_back))],
+        ) {
+            clear_pending(&mut env);
+            log::debug!("could not update back callback state: {error}");
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_rocks_zapfast_MainActivity_onBackRequested(
+        _env: jni::JNIEnv,
+        _class: jni::objects::JClass,
+    ) {
+        BACK_REQUESTED.fetch_add(1, std::sync::atomic::Ordering::Release);
+        if let Some(wake) = CTRL_WAKER.get() {
+            wake();
+        }
+    }
+
     /// Returns the latest live Android soft-keyboard bottom inset in pixels.
     pub fn ime_bottom_px() -> i32 {
         IME_BOTTOM_PX.load(std::sync::atomic::Ordering::Relaxed)
@@ -828,6 +887,7 @@ mod activity {
 pub use activity::{
     cancel_notification, clipboard_text, copy_text, ensure_record_audio, hide_native_input,
     ime_bottom_px, open_file, pick_documents, pick_media, register_notification,
-    release_notification, set_app, set_ctrl_waker, show_native_input, show_notification,
-    stop_link_service, take_native_input_events, take_notification_opens, take_photo,
+    release_notification, set_app, set_can_go_back, set_ctrl_waker, show_native_input,
+    show_notification, stop_link_service, take_back_request, take_native_input_events,
+    take_notification_opens, take_photo,
 };

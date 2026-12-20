@@ -53,6 +53,54 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
     });
 }
 
+/// Whether pressing Back / Escape steps back one level inside ZapFast instead
+/// of sitting at the root home Chats list. Used by Android's predictive back
+/// dispatcher so the activity only returns to the launcher from the true root.
+pub fn can_go_back(app: &App, ctx: &egui::Context) -> bool {
+    if app.camera.is_some()
+        || app.picture_edit.is_some()
+        || app.image_preview.is_some()
+        || app.sticker_view.is_some()
+        || egui::Popup::is_any_open(ctx)
+        || app.show_update
+        || app.dialog.is_some()
+        || app.recording.is_some()
+        || app.picker.is_some()
+        || app.reaction_target.is_some()
+        || app.selection.is_some()
+        || (app.show_all_unread && app.page == Page::Chats)
+        || app.show_starred
+        || app.chat_search_visible()
+        || app.emoji_start.is_some()
+        || app.mention_start.is_some()
+        || !app.pending.is_empty()
+        || app.editing.is_some()
+        || app.reply_to.is_some()
+        || app.call_fullscreen
+        || app.call_surface_open()
+        || app.info_visible()
+        || matches!(
+            app.page,
+            Page::Wallpaper
+                | Page::ThemeEditor
+                | Page::Settings
+                | Page::Calls
+                | Page::Updates
+                | Page::Communities
+        )
+        || ctx
+            .data(|d| d.get_temp::<String>(egui::Id::unique("settings-tree-category")))
+            .is_some()
+        || !app.search.is_empty()
+        || app.open_chat.is_some()
+        || app.locked_folder
+        || app.show_archived
+    {
+        return true;
+    }
+    cfg!(target_os = "android") && app.chat_filter == crate::model::ChatFilter::Groups
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused menu takes what is typed before any shortcut sees it.
@@ -406,6 +454,10 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             // As the locked folder above and WhatsApp Web: with no chat open,
             // Escape goes back from the archive to the chats.
             actions.push(Action::ShowArchived(false));
+        } else if cfg!(target_os = "android") && app.chat_filter == crate::model::ChatFilter::Groups
+        {
+            // On Android the bottom Groups tab steps back to the Chats tab.
+            actions.push(Action::SetChatFilter(crate::model::ChatFilter::All));
         }
     }
     if escape {
@@ -3147,5 +3199,69 @@ mod tests {
             assert!(press(&mut app, &ctx, key, Modifiers::NONE));
             assert!(app.actions.is_empty());
         }
+    }
+
+    #[test]
+    fn back_steps_out_one_level_through_archive_and_settings() {
+        let (_root, mut app, ids) = app_with_chats(1);
+        let ctx = egui::Context::default();
+        let tree_id = egui::Id::unique("settings-tree-category");
+
+        // At root home chats nothing is left to pop.
+        assert!(!can_go_back(&app, &ctx));
+
+        // Home Chats -> Archive -> Chat
+        app.show_archived = true;
+        app.open_chat = Some(ids[0].clone());
+        assert!(can_go_back(&app, &ctx));
+
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(matches!(app.actions.as_slice(), [Action::CloseChat]));
+        app.actions.clear();
+        app.open_chat = None;
+        assert!(app.show_archived);
+        assert!(can_go_back(&app, &ctx));
+
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(matches!(
+            app.actions.as_slice(),
+            [Action::ShowArchived(false)]
+        ));
+        app.actions.clear();
+        app.show_archived = false;
+        assert!(!can_go_back(&app, &ctx));
+
+        // Home Chats -> Settings -> Appearance -> Wallpaper
+        app.page = Page::Wallpaper;
+        ctx.data_mut(|d| d.insert_temp(tree_id, "Appearance".to_owned()));
+        assert!(can_go_back(&app, &ctx));
+
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(matches!(
+            app.actions.as_slice(),
+            [Action::Open(Page::Settings)]
+        ));
+        app.actions.clear();
+        app.page = Page::Settings;
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<String>(tree_id)).as_deref(),
+            Some("Appearance")
+        );
+        assert!(can_go_back(&app, &ctx));
+
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(app.actions.is_empty());
+        assert!(ctx.data(|d| d.get_temp::<String>(tree_id)).is_none());
+        assert_eq!(app.page, Page::Settings);
+        assert!(can_go_back(&app, &ctx));
+
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(matches!(
+            app.actions.as_slice(),
+            [Action::Open(Page::Chats)]
+        ));
+        app.actions.clear();
+        app.page = Page::Chats;
+        assert!(!can_go_back(&app, &ctx));
     }
 }

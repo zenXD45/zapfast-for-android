@@ -42,6 +42,8 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.PopupWindow;
 import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -112,6 +114,9 @@ public class MainActivity extends NativeActivity {
     private int lastImeBottomPx = -1;
     private boolean imeListenerInstalled = false;
     private boolean pendingKeyboardShow = false;
+    private boolean canGoBack = false;
+    private boolean backCallbackRegistered = false;
+    private Object backInvokedCallback = null;
     private final ArrayDeque<String> undoStack = new ArrayDeque<>();
     private final ArrayDeque<String> redoStack = new ArrayDeque<>();
     private String lastTrackedText = "";
@@ -171,6 +176,15 @@ public class MainActivity extends NativeActivity {
         @Override
         public boolean onKeyDown(int keyCode, KeyEvent event) {
             if (handleCtrlKey(keyCode, event)) {
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_BACK
+                    && event != null
+                    && event.getAction() == KeyEvent.ACTION_DOWN
+                    && lastImeBottomPx <= 0
+                    && canGoBack) {
+                hideNativeInput(null);
+                onBackRequested();
                 return true;
             }
             return super.onKeyDown(keyCode, event);
@@ -659,6 +673,57 @@ public class MainActivity extends NativeActivity {
     /** Called live as the Android soft keyboard opens, animates, or closes. */
     public static native void onImeInsetChanged(int bottomPx);
 
+    /** Called when Android Back gesture or button should step back one level inside ZapFast. */
+    public static native void onBackRequested();
+
+    /** Registers or unregisters the API 33+ predictive back callback based on in-app depth. */
+    public void setCanGoBack(boolean enabled) {
+        canGoBack = enabled;
+        if (Build.VERSION.SDK_INT >= 33) {
+            runOnUiThread(this::syncBackCallback);
+        }
+    }
+
+    private void syncBackCallback() {
+        if (Build.VERSION.SDK_INT < 33 || isFinishing() || isDestroyed()) {
+            return;
+        }
+        OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+        if (canGoBack) {
+            if (backInvokedCallback == null) {
+                backInvokedCallback = (OnBackInvokedCallback) () -> {
+                    if (lastImeBottomPx <= 0) {
+                        hideNativeInput(null);
+                    }
+                    onBackRequested();
+                };
+            }
+            if (!backCallbackRegistered) {
+                dispatcher.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    (OnBackInvokedCallback) backInvokedCallback
+                );
+                backCallbackRegistered = true;
+            }
+        } else if (backCallbackRegistered && backInvokedCallback != null) {
+            dispatcher.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backInvokedCallback);
+            backCallbackRegistered = false;
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (canGoBack) {
+            if (lastImeBottomPx <= 0) {
+                hideNativeInput(null);
+            }
+            onBackRequested();
+            return;
+        }
+        moveTaskToBack(true);
+    }
+
     /** Called when the user presses Send / Search / Enter in the native EditText. */
     public static native void onNativeInputSubmit(String id, int rev);
 
@@ -687,6 +752,9 @@ public class MainActivity extends NativeActivity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         installImeListener();
+        if (Build.VERSION.SDK_INT >= 33) {
+            syncBackCallback();
+        }
         createNotificationChannels();
         ArrayList<String> permissions = new ArrayList<>();
         // Only ask for notifications on first launch; microphone permission is
