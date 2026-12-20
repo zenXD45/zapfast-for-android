@@ -46,9 +46,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
     search_keyboard(app, ui);
     let palette = app.palette;
-    if cfg!(target_os = "android") {
-        super::rail::show_bottom(app, ui);
-    } else {
+    if !cfg!(target_os = "android") {
         super::rail::show(app, ui, false);
     }
     egui::CentralPanel::default()
@@ -61,6 +59,11 @@ pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
             super::banner(app, ui);
             body(app, ui);
         });
+    // Render the floating liquid-glass bar after the list so scrolling rows
+    // blur and refract visibly underneath it.
+    if cfg!(target_os = "android") {
+        super::rail::show_bottom(app, ui);
+    }
 }
 
 /// What the list pane holds under its header: the chats, or on the Calls
@@ -1447,6 +1450,9 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
             if response.clicked() && !app.show_archived {
                 app.actions.push(Action::KeepUnread(chat.id.clone()));
             }
+        }
+        if cfg!(target_os = "android") {
+            ui.add_space(super::rail::BOTTOM_FLOATING_RESERVE);
         }
     });
     if !copy {

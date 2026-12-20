@@ -179,6 +179,9 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             for group in &groups {
                 row(app, ui, group, &mut actions);
             }
+            if cfg!(target_os = "android") {
+                ui.add_space(super::rail::BOTTOM_FLOATING_RESERVE);
+            }
         });
     app.actions.extend(actions);
 }

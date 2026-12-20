@@ -14,6 +14,8 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -26,10 +28,11 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
-import android.widget.FrameLayout;
+import android.widget.PopupWindow;
 import android.widget.Toast;
 
 import java.io.File;
@@ -76,12 +79,13 @@ public class MainActivity extends NativeActivity {
     private static volatile boolean busy;
 
     /**
-     * Real native Android EditText overlaid directly over whichever egui text
-     * field is currently active (chat composer or any search bar). Gives full
-     * native IME support: FUTO Keyboard Ctrl+A/C/V/X/Z and Ctrl+A+Backspace,
-     * autocorrect, swipe typing, voice input, selection handles, and native
-     * copy/paste toolbar with zero AInputQueue/winit race conditions.
+     * Real native Android EditText hosted in a transparent, non-touch-modal
+     * PopupWindow strictly above NativeActivity's EGLSurface. Gives visible
+     * native text, blinking cursor, selection handles, Copy/Paste toolbar, and
+     * full native IME support (FUTO Keyboard Ctrl+A/C/V/X/Z, Ctrl+A+Backspace,
+     * autocorrect, swipe typing, voice input).
      */
+    private PopupWindow nativePopup;
     private EditText nativeInput;
     private String nativeInputId = "";
     private int nativeInputRev = 0;
@@ -94,15 +98,18 @@ public class MainActivity extends NativeActivity {
     private int lastInputH = -1;
 
     private void ensureNativeInput() {
-        if (nativeInput != null) {
+        if (nativeInput != null && nativePopup != null) {
             return;
         }
         nativeInput = new EditText(this);
         nativeInput.setBackground(null);
         nativeInput.setPadding(0, 0, 0, 0);
         nativeInput.setIncludeFontPadding(false);
-        nativeInput.setVisibility(View.GONE);
+        nativeInput.setMinWidth(0);
+        nativeInput.setMinHeight(0);
+        nativeInput.setCursorVisible(true);
         nativeInput.setSaveEnabled(false);
+        nativeInput.setHighlightColor(Color.argb(96, 86, 178, 255));
         nativeInput.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -150,16 +157,26 @@ public class MainActivity extends NativeActivity {
             return false;
         });
         nativeInput.setOnFocusChangeListener((v, hasFocus) -> {
-            if (!hasFocus && !updatingNativeInput && !nativeInputId.isEmpty()) {
+            if (!hasFocus && !updatingNativeInput && nativePopup != null
+                    && nativePopup.isShowing() && !nativeInputId.isEmpty()) {
                 onNativeInputBlur(nativeInputId, nativeInputRev);
             }
         });
-        addContentView(
-            nativeInput,
-            new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.START));
+        nativePopup = new PopupWindow(nativeInput, 1, 1, true);
+        nativePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        nativePopup.setTouchable(true);
+        nativePopup.setOutsideTouchable(false);
+        nativePopup.setClippingEnabled(false);
+        nativePopup.setAnimationStyle(0);
+        nativePopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
+        nativePopup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        if (Build.VERSION.SDK_INT >= 29) {
+            nativePopup.setTouchModal(false);
+            nativePopup.setIsClippedToScreen(false);
+        }
     }
 
-    /** Shows or repositions the native EditText over an egui text field. */
+    /** Shows or repositions the native EditText popup over an egui text field. */
     public void showNativeInput(
         String id,
         int rev,
@@ -177,6 +194,10 @@ public class MainActivity extends NativeActivity {
         boolean requestFocus
     ) {
         runOnUiThread(() -> {
+            View decor = getWindow() != null ? getWindow().getDecorView() : null;
+            if (decor == null || decor.getWindowToken() == null || isFinishing()) {
+                return;
+            }
             ensureNativeInput();
             boolean changedField = !id.equals(nativeInputId) || rev != nativeInputRev;
             if (changedField) {
@@ -202,7 +223,7 @@ public class MainActivity extends NativeActivity {
                     ? EditorInfo.IME_ACTION_SEND
                     : (multiline ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_SEARCH);
                 nativeInput.setImeOptions(imeAction | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-                nativeInput.setTextColor(textColor);
+                nativeInput.setTextColor(textColor | 0xFF000000);
                 nativeInput.setHintTextColor(hintColor);
                 nativeInput.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(12f, textSizePx));
                 nativeInput.setHint(hint);
@@ -210,38 +231,47 @@ public class MainActivity extends NativeActivity {
                 nativeInput.setSelection(nativeInput.getText().length());
                 updatingNativeInput = false;
             }
-            int ix = Math.round(x);
-            int iy = Math.round(y);
             int iw = Math.max(1, Math.round(w));
-            int ih = Math.max(1, Math.round(h));
-            if (ix != lastInputX || iy != lastInputY || iw != lastInputW || ih != lastInputH
-                    || nativeInput.getVisibility() != View.VISIBLE) {
+            int rawH = Math.max(1, Math.round(h));
+            int minH = Math.max(rawH, Math.round(textSizePx * 1.45f));
+            int ih = multiline ? rawH : minH;
+            int ix = Math.round(x);
+            int iy = multiline ? Math.round(y) : Math.round(y + (h - ih) * 0.5f);
+            boolean showing = nativePopup.isShowing();
+            if (!showing) {
                 lastInputX = ix;
                 lastInputY = iy;
                 lastInputW = iw;
                 lastInputH = ih;
-                FrameLayout.LayoutParams params =
-                    new FrameLayout.LayoutParams(iw, ih, Gravity.TOP | Gravity.START);
-                params.leftMargin = ix;
-                params.topMargin = iy;
-                nativeInput.setLayoutParams(params);
-                nativeInput.setVisibility(View.VISIBLE);
+                nativePopup.setWidth(iw);
+                nativePopup.setHeight(ih);
+                nativePopup.showAtLocation(decor, Gravity.TOP | Gravity.START, ix, iy);
+            } else if (ix != lastInputX || iy != lastInputY || iw != lastInputW || ih != lastInputH) {
+                lastInputX = ix;
+                lastInputY = iy;
+                lastInputW = iw;
+                lastInputH = ih;
+                nativePopup.update(ix, iy, iw, ih);
             }
-            if (requestFocus || changedField) {
-                nativeInput.requestFocus();
-                InputMethodManager imm =
-                    (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (imm != null) {
-                    imm.showSoftInput(nativeInput, InputMethodManager.SHOW_IMPLICIT);
-                }
+            if (requestFocus || changedField || !showing) {
+                nativeInput.post(() -> {
+                    if (nativePopup != null && nativePopup.isShowing() && nativeInput != null) {
+                        nativeInput.requestFocus();
+                        InputMethodManager imm =
+                            (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.showSoftInput(nativeInput, InputMethodManager.SHOW_IMPLICIT);
+                        }
+                    }
+                });
             }
         });
     }
 
-    /** Hides the native EditText and soft keyboard when leaving or clearing focus. */
+    /** Hides the native EditText popup and soft keyboard when leaving or clearing focus. */
     public void hideNativeInput(String expectedId) {
         runOnUiThread(() -> {
-            if (nativeInput == null) {
+            if (nativeInput == null || nativePopup == null) {
                 return;
             }
             if (expectedId != null && !expectedId.isEmpty() && !expectedId.equals(nativeInputId)) {
@@ -249,18 +279,24 @@ public class MainActivity extends NativeActivity {
             }
             updatingNativeInput = true;
             nativeInputId = "";
-            nativeInput.clearFocus();
-            nativeInput.setVisibility(View.GONE);
-            updatingNativeInput = false;
-            lastInputX = -1;
-            lastInputY = -1;
-            lastInputW = -1;
-            lastInputH = -1;
             InputMethodManager imm =
                 (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (imm != null) {
                 imm.hideSoftInputFromWindow(nativeInput.getWindowToken(), 0);
             }
+            nativeInput.clearFocus();
+            if (nativePopup.isShowing()) {
+                try {
+                    nativePopup.dismiss();
+                } catch (IllegalArgumentException ignored) {
+                    // Window already detached during teardown.
+                }
+            }
+            updatingNativeInput = false;
+            lastInputX = -1;
+            lastInputY = -1;
+            lastInputW = -1;
+            lastInputH = -1;
         });
     }
 
@@ -349,6 +385,7 @@ public class MainActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        hideNativeInput(null);
         if (!busy && background()) {
             try {
                 LinkService.start(this);
@@ -367,6 +404,11 @@ public class MainActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if (nativePopup != null && nativePopup.isShowing()) {
+            try {
+                nativePopup.dismiss();
+            } catch (IllegalArgumentException ignored) {}
+        }
         if (isChangingConfigurations()) {
             super.onDestroy();
             return;

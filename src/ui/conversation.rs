@@ -94,6 +94,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             })
             .inner;
         let review = attachment_review(app, ui, &chat);
+        let float_bar = review.is_none() && floating_glass_composer(&app.palette);
+        if float_bar {
+            let list = ui.available_rect_before_wrap().with_min_y(bar.top());
+            let bounds = list;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+                messages(app, ui, &chat, bar.height());
+            });
+            composer_floating(app, ui, &chat, bounds);
+            return;
+        }
         composer(app, ui, &chat, review);
         if review.is_some() {
             super::attachment_preview::show(app, ui);
@@ -111,11 +121,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     super::voice_bar::show(app, ui);
     pin_banner(app, ui, &chat);
     let review = attachment_review(app, ui, &chat);
-    composer(app, ui, &chat, review);
-    if review.is_some() {
-        super::attachment_preview::show(app, ui);
-    } else {
+    let float_bar = review.is_none() && floating_glass_composer(&app.palette);
+    if float_bar {
+        let bounds = ui.available_rect_before_wrap();
         messages(app, ui, &chat, 0.0);
+        composer_floating(app, ui, &chat, bounds);
+    } else {
+        composer(app, ui, &chat, review);
+        if review.is_some() {
+            super::attachment_preview::show(app, ui);
+        } else {
+            messages(app, ui, &chat, 0.0);
+        }
     }
     // Over the messages, which scroll under the header.
     widgets::paint_shadow_below(
@@ -1621,8 +1638,87 @@ fn attachment_review(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Option<bo
 }
 
 /// Draws the composer and queues sends with the originating account and selected mentions.
+/// Whether the chat composer floats over the message list as a transparent
+/// liquid-glass capsule (always on Android, and on Glass themes elsewhere).
+fn floating_glass_composer(palette: &Palette) -> bool {
+    cfg!(target_os = "android") || palette.glass
+}
+
+/// Paints a transparent liquid-glass backdrop (soft shadow, GPU blur + edge
+/// refraction, subtle translucent veil, crisp specular rim) into `slot`.
+fn paint_liquid_composer_backdrop(
+    ui: &egui::Ui,
+    palette: &Palette,
+    slot: egui::layers::ShapeIdx,
+    rect: Rect,
+) {
+    let radius = f32::from(COMPOSER_RADIUS);
+    let corners = CornerRadius::same(COMPOSER_RADIUS);
+    let tint = if palette.dark {
+        Color32::from_rgba_unmultiplied(20, 26, 34, 88)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 118)
+    };
+    let rim = Stroke::new(
+        1.15,
+        if palette.dark {
+            Color32::from_white_alpha(92)
+        } else {
+            Color32::from_white_alpha(225)
+        },
+    );
+    ui.painter().set(
+        slot,
+        egui::Shape::Vec(vec![
+            egui::Shape::Rect(palette.float_shadow().as_shape(rect, corners)),
+            super::glass::liquid_shape(rect, radius, tint, palette.dark),
+            egui::Shape::rect_filled(rect, corners, tint.gamma_multiply(0.28)),
+            egui::Shape::rect_stroke(rect, corners, rim, egui::StrokeKind::Inside),
+        ]),
+    );
+}
+
+fn composer_floating(app: &mut App, ui: &mut egui::Ui, chat: &Chat, bounds: Rect) {
+    let height_id = egui::Id::unique("composer-panel-height");
+    let prev_h = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(height_id))
+        .unwrap_or(68.0);
+    let area = egui::Area::new(egui::Id::unique("floating-composer"))
+        .order(egui::Order::Middle)
+        .constrain(false)
+        .fixed_pos(pos2(
+            bounds.left(),
+            (bounds.bottom() - prev_h).max(bounds.top()),
+        ))
+        .show(ui.ctx(), |ui| {
+            ui.set_width(bounds.width());
+            Frame::new()
+                .fill(Color32::TRANSPARENT)
+                .inner_margin(Margin {
+                    left: 8,
+                    right: 8,
+                    top: 0,
+                    bottom: 8,
+                })
+                .show(ui, |ui| {
+                    composer_body(app, ui, chat, None);
+                });
+        });
+    let height = area.response.rect.height();
+    let previous = ui.ctx().data_mut(|data| {
+        let previous = data.get_temp::<f32>(height_id);
+        data.insert_temp(height_id, height);
+        previous
+    });
+    if previous.is_some_and(|previous| (previous - height).abs() > 0.5) {
+        ui.ctx().request_discard("composer height changed");
+    }
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(super::composer_rect_id(), area.response.rect));
+}
+
 fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<bool>) {
-    let palette = app.palette;
     let shown = egui::Panel::bottom("composer")
         .show_separator_line(false)
         .frame(
@@ -1636,194 +1732,234 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 }),
         )
         .show(ui, |ui| {
-            // An upload already under way stays cancellable while messages are
-            // selected or if the chat turns read-only.
-            upload_strips(app, ui, &chat.id);
-            if let Some((selected_chat, selected)) = app.selection.clone()
-                && selected_chat == chat.id
-            {
-                selection_bar(app, ui, &chat.id, &selected);
-                return;
-            }
-            if app.blocklist.contains(&chat.id) {
-                if app.recording.is_some() {
-                    widgets::raised(ui, &palette, composer_pill(&palette), |ui| recording_strip(app, ui));
-                }
-                ui.vertical_centered(|ui| {
-                    theme::text(ui, crate::i18n::gettext(app.locale, "You blocked this contact"), theme::regular(13.5), palette.secondary);
-                    super::blocking::button(app, ui, &chat.id, Stop::Composer);
-                });
-                return;
-            }
-            if !chat.can_send() {
-                if chat.kind == crate::model::ChatKind::Broadcast {
-                    // A channel we left says so; the rest are only read-only.
-                    ui.vertical_centered(|ui| {
-                        theme::text(
-                            ui,
-                            if chat.left {
-                                crate::i18n::gettext(app.locale, "You left this channel")
-                            } else {
-                                crate::i18n::gettext(
-                                    app.locale,
-                                    "Channels are read-only in ZapFast",
-                                )
-                            }
-                            .as_ref(),
-                            theme::regular(13.5),
-                            palette.secondary,
-                        );
-                    });
-                    return;
-                }
-                ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
-                    // A group we left says so instead of blaming the admins:
-                    // either we left it here, or the phone says we are no
-                    // longer a member.
-                    let ours = app.our_ids();
-                    let left = chat.left
-                        || (!ours.is_empty()
-                            && !chat.participants.is_empty()
-                            && !chat.lists_any(&ours));
-                    if left {
-                        theme::text(
-                            ui,
-                            crate::i18n::gettext(app.locale, "You left this group"),
-                            theme::regular(13.5),
-                            palette.secondary,
-                        );
-                    } else {
-                        ui.horizontal(|ui| {
-                            let width = 230.0;
-                            ui.add_space((ui.available_width() - width).max(0.0) / 2.0);
-                            // One sentence, so a language puts its words in its
-                            // own order; "admins" keeps the accent.
-                            let sentence = crate::i18n::gettext(
-                                app.locale,
-                                "Only {admins} can send messages",
-                            );
-                            let admins = crate::i18n::gettext(app.locale, "admins");
-                            let (before, after) = sentence.split_once("{admins}").map_or(
-                                (sentence.as_ref(), ""),
-                                |(before, after)| (before, after),
-                            );
-                            for (part, font, color) in [
-                                (before.trim_end(), theme::regular(13.5), palette.secondary),
-                                (admins.as_ref(), theme::semibold(13.5), palette.accent),
-                                (after.trim_start(), theme::regular(13.5), palette.secondary),
-                            ] {
-                                if !part.is_empty() {
-                                    theme::text(ui, part, font, color);
-                                }
-                            }
-                        });
-                    }
-                    ui.add_space(8.0);
-                });
-                return;
-            }
-            // A refused voice message waits in its own chat only.
-            let unsent_voice = app
-                .unsent_voice
-                .as_ref()
-                .filter(|(unsent, _)| *unsent == chat.id)
-                .map(|(_, samples)| samples.len());
-            if let Some(samples) = unsent_voice
-                && app.editing.is_none()
-            {
-                unsent_voice_strip(app, ui, samples);
-            }
-            if app.editing.is_some() {
-                edit_strip(app, ui);
-            } else if let Some(reply_id) = app.reply_to.clone() {
-                let quoted = app.reply_preview(&reply_id, &chat.id).cloned();
-                match quoted {
-                    Some(quoted) => reply_strip(app, ui, &quoted),
-                    None if reply_id.chat.is_some() => {
-                        // Losing the source page must never silently turn a
-                        // private reply into an unquoted send. The worker
-                        // resolves the original from the archive on Send.
-                        let palette = app.palette;
-                        let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
-                            ui.set_width(ui.available_width().max(0.0));
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_max_width((ui.available_width() - 40.0).max(0.0));
-                                    widgets::rich_text(
-                                        ui,
-                                        &crate::i18n::gettext(app.locale, "Original group message unavailable"),
-                                        theme::regular(12.5),
-                                        palette.secondary,
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if theme::icon_button(
-                                        ui, Icon::X, 16.0, palette.secondary, palette.text,
-                                        crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
-                                    ).clicked() {
-                                        app.actions.push(Action::CancelReply);
-                                    }
-                                });
-                            });
-                        });
-                        ui.ctx().data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
-                        strip_gap(ui);
-                    }
-                    None => app.reply_to = None,
-                }
-            } else {
-                ui.ctx()
-                    .data_mut(|data| data.remove::<(String, f64)>(reply_strip_anim_id()));
-            }
-            // Nearest the pill, under a reply. A caption goes without one.
-            if app.pending.is_empty() && app.recording.is_none() {
-                link_preview_strip(app, ui);
-            }
-            app.prepare_composer_undo(ui.ctx());
-            let id = composer_id();
-            let has_focus = ui.memory(|memory| memory.has_focus(id));
-            let enter_sends = app.settings.enter_sends;
-            let (_typed_colon, _typed_at) = ui.input(|input| {
-                let typed = |needle: &str| {
-                    input
-                        .events
-                        .iter()
-                        .any(|event| matches!(event, egui::Event::Text(text) if text == needle))
-                };
-                (has_focus && typed(":"), has_focus && typed("@"))
+            composer_body(app, ui, chat, review_send);
+        });
+    // A bottom panel is placed from last frame's height. When the composer
+    // grows or shrinks, lay the frame out again so it never shows the field
+    // hanging below the window or a gap above it for a frame.
+    let height = shown.response.rect.height();
+    let height_id = egui::Id::unique("composer-panel-height");
+    let previous = ui.ctx().data_mut(|data| {
+        let previous = data.get_temp::<f32>(height_id);
+        data.insert_temp(height_id, height);
+        previous
+    });
+    if previous.is_some_and(|previous| (previous - height).abs() > 0.5) {
+        ui.ctx().request_discard("composer height changed");
+    }
+    // Toasts sit above the composer so they never cover its buttons.
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(super::composer_rect_id(), shown.response.rect));
+}
+
+fn composer_body(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<bool>) {
+    let palette = app.palette;
+    let glass_pill = floating_glass_composer(&palette);
+    // An upload already under way stays cancellable while messages are
+    // selected or if the chat turns read-only.
+    upload_strips(app, ui, &chat.id);
+    if let Some((selected_chat, selected)) = app.selection.clone()
+        && selected_chat == chat.id
+    {
+        selection_bar(app, ui, &chat.id, &selected);
+        return;
+    }
+    if app.blocklist.contains(&chat.id) {
+        if app.recording.is_some() {
+            widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
+                recording_strip(app, ui)
             });
-            if app.recording.is_some() {
-                let rec_anim_id = egui::Id::unique("recording-strip-enter");
-                let now = ui.input(|i| i.time);
-                let started = ui.ctx().data_mut(|d| *d.get_temp_mut_or(rec_anim_id, now));
-                let t = ((now - started) / 0.18).clamp(0.0, 1.0) as f32;
-                let ease = 1.0 - (1.0 - t).powi(3);
-                if t < 1.0 {
-                    crate::motion::request_frame(ui.ctx());
-                }
-                ui.scope(|ui| {
-                    ui.multiply_opacity(ease);
-                    ui.with_visual_transform(
-                        egui::emath::TSTransform::from_translation(vec2((1.0 - ease) * 28.0, 0.0)),
-                        |ui| {
-                            widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
-                                recording_strip(app, ui)
-                            });
-                        },
-                    );
-                });
-                return;
+        }
+        ui.vertical_centered(|ui| {
+            theme::text(
+                ui,
+                crate::i18n::gettext(app.locale, "You blocked this contact"),
+                theme::regular(13.5),
+                palette.secondary,
+            );
+            super::blocking::button(app, ui, &chat.id, Stop::Composer);
+        });
+        return;
+    }
+    if !chat.can_send() {
+        if chat.kind == crate::model::ChatKind::Broadcast {
+            // A channel we left says so; the rest are only read-only.
+            ui.vertical_centered(|ui| {
+                theme::text(
+                    ui,
+                    if chat.left {
+                        crate::i18n::gettext(app.locale, "You left this channel")
+                    } else {
+                        crate::i18n::gettext(app.locale, "Channels are read-only in ZapFast")
+                    }
+                    .as_ref(),
+                    theme::regular(13.5),
+                    palette.secondary,
+                );
+            });
+            return;
+        }
+        ui.vertical_centered(|ui| {
+            ui.add_space(8.0);
+            // A group we left says so instead of blaming the admins:
+            // either we left it here, or the phone says we are no
+            // longer a member.
+            let ours = app.our_ids();
+            let left = chat.left
+                || (!ours.is_empty() && !chat.participants.is_empty() && !chat.lists_any(&ours));
+            if left {
+                theme::text(
+                    ui,
+                    crate::i18n::gettext(app.locale, "You left this group"),
+                    theme::regular(13.5),
+                    palette.secondary,
+                );
             } else {
-                ui.ctx()
-                    .data_mut(|d| d.remove::<f64>(egui::Id::unique("recording-strip-enter")));
+                ui.horizontal(|ui| {
+                    let width = 230.0;
+                    ui.add_space((ui.available_width() - width).max(0.0) / 2.0);
+                    // One sentence, so a language puts its words in its
+                    // own order; "admins" keeps the accent.
+                    let sentence =
+                        crate::i18n::gettext(app.locale, "Only {admins} can send messages");
+                    let admins = crate::i18n::gettext(app.locale, "admins");
+                    let (before, after) = sentence
+                        .split_once("{admins}")
+                        .map_or((sentence.as_ref(), ""), |(before, after)| (before, after));
+                    for (part, font, color) in [
+                        (before.trim_end(), theme::regular(13.5), palette.secondary),
+                        (admins.as_ref(), theme::semibold(13.5), palette.accent),
+                        (after.trim_start(), theme::regular(13.5), palette.secondary),
+                    ] {
+                        if !part.is_empty() {
+                            theme::text(ui, part, font, color);
+                        }
+                    }
+                });
             }
-            emoji_suggestions(app, ui, id);
-            mention_picker(app, ui, chat, id);
-            // `consume_key(NONE, Enter)` also matches Shift+Enter. Check the
-            // event modifiers directly. An active suggestion list consumes
-            // plain Enter first when it has a selection.
-            let send_key = has_focus
+            ui.add_space(8.0);
+        });
+        return;
+    }
+    // A refused voice message waits in its own chat only.
+    let unsent_voice = app
+        .unsent_voice
+        .as_ref()
+        .filter(|(unsent, _)| *unsent == chat.id)
+        .map(|(_, samples)| samples.len());
+    if let Some(samples) = unsent_voice
+        && app.editing.is_none()
+    {
+        unsent_voice_strip(app, ui, samples);
+    }
+    if app.editing.is_some() {
+        edit_strip(app, ui);
+    } else if let Some(reply_id) = app.reply_to.clone() {
+        let quoted = app.reply_preview(&reply_id, &chat.id).cloned();
+        match quoted {
+            Some(quoted) => reply_strip(app, ui, &quoted),
+            None if reply_id.chat.is_some() => {
+                // Losing the source page must never silently turn a
+                // private reply into an unquoted send. The worker
+                // resolves the original from the archive on Send.
+                let palette = app.palette;
+                let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+                    ui.set_width(ui.available_width().max(0.0));
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - 40.0).max(0.0));
+                            widgets::rich_text(
+                                ui,
+                                &crate::i18n::gettext(
+                                    app.locale,
+                                    "Original group message unavailable",
+                                ),
+                                theme::regular(12.5),
+                                palette.secondary,
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if theme::icon_button(
+                                ui,
+                                Icon::X,
+                                16.0,
+                                palette.secondary,
+                                palette.text,
+                                crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
+                            )
+                            .clicked()
+                            {
+                                app.actions.push(Action::CancelReply);
+                            }
+                        });
+                    });
+                });
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
+                strip_gap(ui);
+            }
+            None => app.reply_to = None,
+        }
+    } else {
+        ui.ctx()
+            .data_mut(|data| data.remove::<(String, f64)>(reply_strip_anim_id()));
+    }
+    // Nearest the pill, under a reply. A caption goes without one.
+    if app.pending.is_empty() && app.recording.is_none() {
+        link_preview_strip(app, ui);
+    }
+    app.prepare_composer_undo(ui.ctx());
+    let id = composer_id();
+    let has_focus = ui.memory(|memory| memory.has_focus(id));
+    let enter_sends = app.settings.enter_sends;
+    let (_typed_colon, _typed_at) = ui.input(|input| {
+        let typed = |needle: &str| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Text(text) if text == needle))
+        };
+        (has_focus && typed(":"), has_focus && typed("@"))
+    });
+    if app.recording.is_some() {
+        let rec_anim_id = egui::Id::unique("recording-strip-enter");
+        let now = ui.input(|i| i.time);
+        let started = ui.ctx().data_mut(|d| *d.get_temp_mut_or(rec_anim_id, now));
+        let t = ((now - started) / 0.18).clamp(0.0, 1.0) as f32;
+        let ease = 1.0 - (1.0 - t).powi(3);
+        if t < 1.0 {
+            crate::motion::request_frame(ui.ctx());
+        }
+        ui.scope(|ui| {
+            ui.multiply_opacity(ease);
+            ui.with_visual_transform(
+                egui::emath::TSTransform::from_translation(vec2((1.0 - ease) * 28.0, 0.0)),
+                |ui| {
+                    let slot = glass_pill.then(|| ui.painter().add(egui::Shape::Noop));
+                    let rec_pill = if glass_pill {
+                        composer_pill(&palette).show(ui, |ui| recording_strip(app, ui))
+                    } else {
+                        widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
+                            recording_strip(app, ui)
+                        })
+                    };
+                    if let Some(slot) = slot {
+                        paint_liquid_composer_backdrop(ui, &palette, slot, rec_pill.response.rect);
+                    }
+                },
+            );
+        });
+        return;
+    } else {
+        ui.ctx()
+            .data_mut(|d| d.remove::<f64>(egui::Id::unique("recording-strip-enter")));
+    }
+    emoji_suggestions(app, ui, id);
+    mention_picker(app, ui, chat, id);
+    // `consume_key(NONE, Enter)` also matches Shift+Enter. Check the
+    // event modifiers directly. An active suggestion list consumes
+    // plain Enter first when it has a selection.
+    let send_key = has_focus
                 && ui.input_mut(|input| {
                     let mut sent = false;
                     input.events.retain(|event| {
@@ -1845,91 +1981,101 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     });
                     sent
                 });
-            let mut send_click = review_send.unwrap_or(false);
-            let line_height = ui
-                .painter()
-                .layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
+    let mut send_click = review_send.unwrap_or(false);
+    let line_height = ui
+        .painter()
+        .layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
+        .size()
+        .y;
+    // Every control sits in a band as tall as a one-line field at the
+    // bottom of the row, centred on it. The field grows to six lines
+    // above that band, so the buttons stay beside its last line.
+    // A one-line field, like the composer before the rounded field:
+    // the text line with padding, the send button as tall as that.
+    let line = (line_height + COMPOSER_PADDING)
+        .round()
+        .max(COMPOSER_CONTROL);
+    let button_width = if review_send.is_some() { 0.0 } else { line };
+    let view_once =
+        app.editing.is_none() && (app.pending_supports_view_once() || app.pending_view_once);
+    let view_once_width = if view_once {
+        COMPOSER_CONTROL + ui.spacing().item_spacing.x
+    } else {
+        0.0
+    };
+    let field_margin = ((line - line_height) / 2.0).round().max(0.0);
+    // The text edit is at least one unrounded font row tall, a
+    // fraction above the galley's rounded line. Measured in those rows,
+    // the scroll area shows its bar only past six lines.
+    let min_text_height = ui
+        .fonts_mut(|fonts| fonts.row_height(&theme::regular(BODY_SIZE)))
+        .max(line_height);
+    // Measure this frame's draft at the text column's width, so the
+    // field and the panel holding it grow on the keystroke that wraps
+    // a line rather than a frame later, which made them jump.
+    let wrap_id = id.with("wrap");
+    let text_height = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(wrap_id))
+        .map(|wrap| {
+            let format = egui::TextFormat::simple(theme::regular(BODY_SIZE), palette.text);
+            crate::bidi::layout_editor(ui, &app.composer, &format, wrap, true)
+                .0
                 .size()
-                .y;
-            // Every control sits in a band as tall as a one-line field at the
-            // bottom of the row, centred on it. The field grows to six lines
-            // above that band, so the buttons stay beside its last line.
-            // A one-line field, like the composer before the rounded field:
-            // the text line with padding, the send button as tall as that.
-            let line = (line_height + COMPOSER_PADDING)
-                .round()
-                .max(COMPOSER_CONTROL);
-            let button_width = if review_send.is_some() { 0.0 } else { line };
-            let view_once = app.editing.is_none()
-                && (app.pending_supports_view_once() || app.pending_view_once);
-            let view_once_width = if view_once { COMPOSER_CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
-            let field_margin = ((line - line_height) / 2.0).round().max(0.0);
-            // The text edit is at least one unrounded font row tall, a
-            // fraction above the galley's rounded line. Measured in those rows,
-            // the scroll area shows its bar only past six lines.
-            let min_text_height =
-                ui.fonts_mut(|fonts| fonts.row_height(&theme::regular(BODY_SIZE))).max(line_height);
-            // Measure this frame's draft at the text column's width, so the
-            // field and the panel holding it grow on the keystroke that wraps
-            // a line rather than a frame later, which made them jump.
-            let wrap_id = id.with("wrap");
-            let text_height = ui
-                .ctx()
-                .data(|data| data.get_temp::<f32>(wrap_id))
-                .map(|wrap| {
-                    let format =
-                        egui::TextFormat::simple(theme::regular(BODY_SIZE), palette.text);
-                    crate::bidi::layout_editor(ui, &app.composer, &format, wrap, true)
-                        .0
-                        .size()
-                        .y
-                })
-                // The text's own height last frame: the editor's box adds its margin.
-                .or_else(|| {
-                    ui.ctx()
-                        .data(|data| data.get_temp::<Rect>(composer_text_id()))
-                        .map(|painted| painted.height())
-                })
-                .unwrap_or(line_height)
-                .clamp(min_text_height, min_text_height * 6.0);
-            let row_height = (text_height + 2.0 * field_margin).max(line);
-            let pill = widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), row_height),
-                Layout::left_to_right(Align::Max),
-                |ui| {
+                .y
+        })
+        // The text's own height last frame: the editor's box adds its margin.
+        .or_else(|| {
+            ui.ctx()
+                .data(|data| data.get_temp::<Rect>(composer_text_id()))
+                .map(|painted| painted.height())
+        })
+        .unwrap_or(line_height)
+        .clamp(min_text_height, min_text_height * 6.0);
+    let row_height = (text_height + 2.0 * field_margin).max(line);
+    let pill_slot = glass_pill.then(|| ui.painter().add(egui::Shape::Noop));
+    let render_pill = |ui: &mut egui::Ui| {
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), row_height),
+            Layout::left_to_right(Align::Max),
+            |ui| {
                 // The plus sits in the field's rounded left end, centred as
                 // the send button is in the right one.
                 ui.add_space((line / 2.0 - PLUS_EDGE / 2.0).max(0.0));
                 if app.editing.is_none() {
-                    let tools = last_line(ui, line, |ui| theme::icon_button(
-                        ui,
-                        Icon::Plus,
-                        22.0,
-                        if app.composer_tools_open {
-                            palette.accent
-                        } else {
-                            palette.secondary
-                        },
-                        palette.text,
-                        &crate::i18n::gettext(app.locale, "Attach"),
-                    ))
+                    let tools = last_line(ui, line, |ui| {
+                        theme::icon_button(
+                            ui,
+                            Icon::Plus,
+                            22.0,
+                            if app.composer_tools_open {
+                                palette.accent
+                            } else {
+                                palette.secondary
+                            },
+                            palette.text,
+                            &crate::i18n::gettext(app.locale, "Attach"),
+                        )
+                    })
                     .tab_stop(Stop::Attach);
                     composer_tools_menu(app, chat, &tools);
                     // Plus and emoji sit close together, as a pair.
                     ui.add_space(COMPOSER_PAIR_GAP - ui.spacing().item_spacing.x);
-                    let smile = last_line(ui, line, |ui| theme::icon_button(
-                        ui,
-                        Icon::Smile,
-                        22.0,
-                        if app.picker.is_some() {
-                            palette.accent
-                        } else {
-                            palette.secondary
-                        },
-                        palette.text,
-                        crate::i18n::gettext(app.locale, "Emoji, GIFs, and stickers").as_ref(),
-                    )).tab_stop(Stop::Emoji);
+                    let smile = last_line(ui, line, |ui| {
+                        theme::icon_button(
+                            ui,
+                            Icon::Smile,
+                            22.0,
+                            if app.picker.is_some() {
+                                palette.accent
+                            } else {
+                                palette.secondary
+                            },
+                            palette.text,
+                            crate::i18n::gettext(app.locale, "Emoji, GIFs, and stickers").as_ref(),
+                        )
+                    })
+                    .tab_stop(Stop::Emoji);
                     app.picker_anchor = Some(smile.rect);
                     if smile.clicked() {
                         if app.composer_tools_open {
@@ -1942,8 +2088,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     ui.add_space(COMPOSER_TEXT_GAP - ui.spacing().item_spacing.x - 8.0);
                 }
                 // The send button closes the row, flush with the field's end.
-                let field_width =
-                    (ui.available_width() - button_width - view_once_width - ui.spacing().item_spacing.x).max(0.0);
+                let field_width = (ui.available_width()
+                    - button_width
+                    - view_once_width
+                    - ui.spacing().item_spacing.x)
+                    .max(0.0);
                 // The ink is centred on the controls, not the line box: the
                 // span from a capital's top to a descender's bottom sits as far
                 // from the field's top as from its bottom. Inter's box leaves
@@ -1968,136 +2117,147 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     .show(ui, |ui| {
                         ui.set_width((field_width - 16.0).max(0.0));
                         ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        // The scroll area clips the text. One as tall as the
-                        // lines cut off the Arabic fallback, which is enlarged
-                        // to read as large as Latin text and draws beyond its
-                        // line, so it reaches into the padding around the text
-                        // and the editor's margin keeps the lines in place.
-                        let margin = Margin {
-                            left: 0,
-                            right: 0,
-                            top: whole_points(top),
-                            bottom: whole_points(bottom),
-                        };
-                        let overhang = f32::from(margin.top) + f32::from(margin.bottom);
-                        ui.add_space(top - f32::from(margin.top));
-                        // Grow from one to six lines, then scroll. The height
-                        // is this frame's draft, measured above, rather than
-                        // the scroll area's memory of the last frame.
-                        egui::ScrollArea::vertical()
-                            .id_salt("composer-scroll")
-                            .max_height(text_height + overhang)
-                            .min_scrolled_height(text_height + overhang)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                // egui 0.37 gives a text field at least a widget's height
-                                // and centres the text in it, which put the draft between
-                                // pixels; the row is sized from the text itself.
-                                ui.spacing_mut().interact_size.y = 0.0;
-                                // Keep emoji in the buffer so character offsets match, then
-                                // paint their color bitmaps over the transparent glyphs.
-                                #[cfg(not(target_os = "android"))]
-                                let mut clusters: Vec<(usize, usize, String)> = Vec::new();
-                                #[cfg(not(target_os = "android"))]
-                                let format = egui::TextFormat::simple(
-                                    theme::regular(BODY_SIZE),
-                                    palette.text,
-                                );
-                                let _composer_rtl = crate::bidi::base_rtl(&app.composer);
-                                let _caret_before = egui::TextEdit::load_state(ui.ctx(), id)
-                                    .and_then(|state| state.cursor.char_range());
-                                let wrap = ui.available_width();
-                                ui.ctx().data_mut(|data| data.insert_temp(wrap_id, wrap));
-                                let hint_str = if app.pending.is_empty() {
-                                    crate::i18n::gettext(app.locale, "Type a message")
-                                        .into_owned()
-                                } else {
-                                    crate::i18n::gettext(app.locale, "Add a caption")
-                                        .into_owned()
-                                };
-                                #[cfg(target_os = "android")]
-                                {
-                                    let field_rect = Rect::from_min_size(
-                                        ui.cursor().min,
-                                        vec2(wrap.max(40.0), text_height + overhang),
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            // The scroll area clips the text. One as tall as the
+                            // lines cut off the Arabic fallback, which is enlarged
+                            // to read as large as Latin text and draws beyond its
+                            // line, so it reaches into the padding around the text
+                            // and the editor's margin keeps the lines in place.
+                            let margin = Margin {
+                                left: 0,
+                                right: 0,
+                                top: whole_points(top),
+                                bottom: whole_points(bottom),
+                            };
+                            let overhang = f32::from(margin.top) + f32::from(margin.bottom);
+                            ui.add_space(top - f32::from(margin.top));
+                            // Grow from one to six lines, then scroll. The height
+                            // is this frame's draft, measured above, rather than
+                            // the scroll area's memory of the last frame.
+                            egui::ScrollArea::vertical()
+                                .id_salt("composer-scroll")
+                                .max_height(text_height + overhang)
+                                .min_scrolled_height(text_height + overhang)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    // egui 0.37 gives a text field at least a widget's height
+                                    // and centres the text in it, which put the draft between
+                                    // pixels; the row is sized from the text itself.
+                                    ui.spacing_mut().interact_size.y = 0.0;
+                                    // Keep emoji in the buffer so character offsets match, then
+                                    // paint their color bitmaps over the transparent glyphs.
+                                    #[cfg(not(target_os = "android"))]
+                                    let mut clusters: Vec<(
+                                        usize,
+                                        usize,
+                                        String,
+                                    )> = Vec::new();
+                                    #[cfg(not(target_os = "android"))]
+                                    let format = egui::TextFormat::simple(
+                                        theme::regular(BODY_SIZE),
+                                        palette.text,
                                     );
-                                    let resp = ui.allocate_rect(field_rect, Sense::click());
-                                    let want_focus = app.focus_composer
-                                        && app.image_preview.is_none()
-                                        && app.sticker_view.is_none()
-                                        && app.picker.is_none()
-                                        && app.dialog.is_none();
-                                    if want_focus {
-                                        app.focus_composer = false;
-                                    }
-                                    let sync = if app.image_preview.is_none()
-                                        && app.sticker_view.is_none()
-                                        && app.picker.is_none()
-                                        && app.dialog.is_none()
-                                    {
-                                        super::android_input::sync_field(
-                                            ui.ctx(),
-                                            "composer-text",
-                                            field_rect,
-                                            &mut app.composer,
-                                            &hint_str,
-                                            true,
-                                            enter_sends,
-                                            palette.text,
-                                            palette.dim,
-                                            BODY_SIZE,
-                                            resp.clicked() || want_focus,
-                                        )
+                                    let _composer_rtl = crate::bidi::base_rtl(&app.composer);
+                                    let _caret_before = egui::TextEdit::load_state(ui.ctx(), id)
+                                        .and_then(|state| state.cursor.char_range());
+                                    let wrap = ui.available_width();
+                                    ui.ctx().data_mut(|data| data.insert_temp(wrap_id, wrap));
+                                    let hint_str = if app.pending.is_empty() {
+                                        crate::i18n::gettext(app.locale, "Type a message")
+                                            .into_owned()
                                     } else {
-                                        super::android_input::deactivate(ui.ctx(), "composer-text");
-                                        super::android_input::FieldSync::default()
+                                        crate::i18n::gettext(app.locale, "Add a caption")
+                                            .into_owned()
                                     };
-                                    if !sync.active {
-                                        let shown = if app.composer.is_empty() {
-                                            hint_str.as_str()
-                                        } else {
-                                            app.composer.as_str()
-                                        };
-                                        let color = if app.composer.is_empty() {
-                                            palette.dim
-                                        } else {
-                                            palette.text
-                                        };
-                                        let galley = widgets::line(
-                                            ui,
-                                            shown,
-                                            theme::regular(BODY_SIZE),
-                                            color,
-                                            wrap.max(40.0),
-                                            6,
+                                    #[cfg(target_os = "android")]
+                                    {
+                                        let field_rect = Rect::from_min_size(
+                                            ui.cursor().min,
+                                            vec2(wrap.max(40.0), text_height + overhang),
                                         );
-                                        galley.paint(
-                                            ui,
-                                            pos2(field_rect.left(), field_rect.top() + f32::from(margin.top)),
-                                            color,
-                                        );
-                                    }
-                                    if sync.changed {
-                                        app.actions.push(Action::Composing {
-                                            chat: chat.id.clone(),
-                                            composing: true,
+                                        let resp = ui.allocate_rect(field_rect, Sense::click());
+                                        let want_focus = app.focus_composer
+                                            && app.image_preview.is_none()
+                                            && app.sticker_view.is_none()
+                                            && app.picker.is_none()
+                                            && app.dialog.is_none();
+                                        if want_focus {
+                                            app.focus_composer = false;
+                                        }
+                                        let sync = if app.image_preview.is_none()
+                                            && app.sticker_view.is_none()
+                                            && app.picker.is_none()
+                                            && app.dialog.is_none()
+                                        {
+                                            super::android_input::sync_field(
+                                                ui.ctx(),
+                                                "composer-text",
+                                                field_rect,
+                                                &mut app.composer,
+                                                &hint_str,
+                                                true,
+                                                enter_sends,
+                                                palette.text,
+                                                palette.dim,
+                                                BODY_SIZE,
+                                                resp.clicked() || want_focus,
+                                            )
+                                        } else {
+                                            super::android_input::deactivate(
+                                                ui.ctx(),
+                                                "composer-text",
+                                            );
+                                            super::android_input::FieldSync::default()
+                                        };
+                                        if !sync.active {
+                                            let shown = if app.composer.is_empty() {
+                                                hint_str.as_str()
+                                            } else {
+                                                app.composer.as_str()
+                                            };
+                                            let color = if app.composer.is_empty() {
+                                                palette.dim
+                                            } else {
+                                                palette.text
+                                            };
+                                            let galley = widgets::line(
+                                                ui,
+                                                shown,
+                                                theme::regular(BODY_SIZE),
+                                                color,
+                                                wrap.max(40.0),
+                                                6,
+                                            );
+                                            galley.paint(
+                                                ui,
+                                                pos2(
+                                                    field_rect.left(),
+                                                    field_rect.top() + f32::from(margin.top),
+                                                ),
+                                                color,
+                                            );
+                                        }
+                                        if sync.changed {
+                                            app.actions.push(Action::Composing {
+                                                chat: chat.id.clone(),
+                                                composing: true,
+                                            });
+                                        }
+                                        if sync.submitted {
+                                            send_click = true;
+                                        }
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(composer_text_id(), field_rect);
                                         });
                                     }
-                                    if sync.submitted {
-                                        send_click = true;
-                                    }
-                                    ui.ctx().data_mut(|data| {
-                                        data.insert_temp(composer_text_id(), field_rect);
-                                    });
-                                }
-                                #[cfg(not(target_os = "android"))]
-                                {
-                                let composer_rtl = _composer_rtl;
-                                let caret_before = _caret_before;
-                                let selection_before = caret_before.filter(|range| !range.is_empty());
-                                let (typed_colon, typed_at) = (_typed_colon, _typed_at);
-                                let mut layouter = |ui: &egui::Ui,
+                                    #[cfg(not(target_os = "android"))]
+                                    {
+                                        let composer_rtl = _composer_rtl;
+                                        let caret_before = _caret_before;
+                                        let selection_before =
+                                            caret_before.filter(|range| !range.is_empty());
+                                        let (typed_colon, typed_at) = (_typed_colon, _typed_at);
+                                        let mut layouter = |ui: &egui::Ui,
                                                     text: &dyn egui::TextBuffer,
                                                     wrap: f32| {
                                     let (galley, found) = crate::bidi::layout_editor(
@@ -2110,250 +2270,356 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     clusters = found;
                                     galley
                                 };
-                                let mut output = egui::TextEdit::multiline(&mut app.composer)
-                                    .id(id)
-                                    .frame(Frame::NONE.inner_margin(margin))
-                                    .hint_text(
-                                        egui::RichText::new(hint_str)
-                                        .color(palette.dim)
-                                        .font(theme::regular(BODY_SIZE)),
-                                    )
-                                    .font(theme::regular(BODY_SIZE))
-                                    .text_color(palette.text)
-                                    .desired_rows(1)
-                                    .desired_width(f32::INFINITY)
-                                    .align(egui::Align2([if composer_rtl {
-                                        Align::RIGHT
-                                    } else {
-                                        Align::LEFT
-                                    }, egui::Align::TOP]))
-                                    .return_key(if enter_sends {
-                                        Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
-                                    } else {
-                                        Some(KeyboardShortcut::new(Modifiers::NONE, Key::Enter))
-                                    })
-                                    .layouter(&mut layouter)
-                                    .show(ui);
-                                // egui scrolls a moved caret's line box into view,
-                                // which leaves out the margin the line's marks and
-                                // descenders draw into. Scroll to the line with its
-                                // margin instead, as egui would: on an edit or a
-                                // caret move.
-                                let ends = |range: egui::text::CCursorRange| {
-                                    (range.primary.index, range.secondary.index)
-                                };
-                                if output.response.response.has_focus()
-                                    && let Some(range) = output.cursor_range
-                                    && (output.response.response.changed()
-                                        || caret_before.is_some_and(|before| ends(before) != ends(range)))
-                                {
-                                    let caret = output
-                                        .galley
-                                        .pos_from_cursor(range.primary)
-                                        .translate(output.galley_pos.to_vec2());
-                                    ui.scroll_to_rect(
-                                        Rect::from_min_max(
-                                            egui::pos2(caret.left(), caret.top() - f32::from(margin.top)),
-                                            egui::pos2(caret.right(), caret.bottom() + f32::from(margin.bottom)),
-                                        ),
-                                        None,
-                                    );
-                                }
-                                // egui moves the caret on any pointer press, including a
-                                // secondary click. A modal menu also disables the field.
-                                // Keep the selection the menu acts on until it closes.
-                                if (egui::Popup::is_id_open(ui.ctx(), id.with("popup"))
-                                    || (ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Secondary))
-                                        && output.response.response.contains_pointer()))
-                                    && let Some(range) = selection_before
-                                {
-                                    output.state.cursor.set_char_range(Some(range));
-                                    output.cursor_range = Some(range);
-                                    egui::TextEdit::store_state(ui.ctx(), id, output.state.clone());
-                                }
-                                for (start, length, cluster) in &clusters {
-                                    let Some(bounds) = crate::bidi::char_bounds(
-                                        &output.galley,
-                                        *start,
-                                        start + length,
-                                    ) else {
-                                        continue;
-                                    };
-                                    // Skip emoji clusters split across rows.
-                                    if bounds.height() > line_height * 1.5 {
-                                        continue;
-                                    }
-                                    let rect = bounds.translate(output.galley_pos.to_vec2());
-                                    crate::emoji::paint_cluster(ui, cluster, rect);
-                                }
-                                // The row was sized from last frame's text. When a
-                                // keystroke wraps or unwraps a line, lay the frame
-                                // out again instead of showing the field a frame
-                                // late, which made it jump while typing.
-                                // egui sizes the box before applying the keystroke,
-                                // and text typed into an empty field reaches its
-                                // galley a frame later still, so measure the
-                                // edited draft itself.
-                                let painted = Rect::from_min_size(
-                                    output.galley_pos,
-                                    output.galley.size(),
-                                );
-                                let measured = crate::bidi::layout_editor(
-                                    ui,
-                                    &app.composer,
-                                    &format,
-                                    wrap,
-                                    true,
-                                )
-                                .0
-                                .size()
-                                .y
-                                .clamp(min_text_height, min_text_height * 6.0);
-                                ui.ctx().data_mut(|data| {
-                                    data.insert_temp(composer_text_id(), painted);
-                                });
-                                if (measured - text_height).abs() > 0.5 {
-                                    ui.ctx().request_discard("composer height changed");
-                                }
-                                let response = output.response.response.clone().tab_stop(Stop::Composer);
-                                let label = crate::i18n::gettext(app.locale, "Message");
-                ui.ctx()
-                    .accesskit_node_builder(response.id, |node| node.set_label(label.as_ref()));
-                                let keyboard_menu = response.has_focus()
-                                    && ui.input_mut(|input| super::keys::take_exact(input, Modifiers::SHIFT, Key::F10));
-                                let menu_id = egui::Popup::default_response_id(&response);
-                                // The first popup pass only measures its items.
-                                let focus_pending_id = menu_id.with("focus-pending");
-                                if keyboard_menu {
-                                    egui::Popup::open_id(ui.ctx(), menu_id);
-                                    ui.ctx().data_mut(|data| data.insert_temp(focus_pending_id, true));
-                                }
-                                let mut menu = egui::Popup::context_menu(&response);
-                                // Keyboard opening has no saved pointer position.
-                                if !response.secondary_clicked() && egui::Popup::position_of_id(ui.ctx(), menu_id).is_none() {
-                                    menu = menu.at_position(response.rect.left_bottom());
-                                }
-                                let mut first_item = None;
-                                let shown_menu = menu.show(|ui| {
-                                    use crate::model::ComposerFormat;
-                                    let range = output.state.cursor.char_range().map(|range| range.as_sorted_char_range());
-                                    let selected = range.as_ref().is_some_and(|range| !range.is_empty());
-                                    let (start, end) = range.as_ref().map_or((0, 0), |range| (range.start.0, range.end.0));
-                                    for (enabled, label, action) in [
-                                        (selected, crate::i18n::gettext(app.locale, "Cut"), Action::CutComposer { start, end }),
-                                        (selected, crate::i18n::gettext(app.locale, "Copy"), Action::CopyComposer { start, end }),
-                                        (true, crate::i18n::gettext(app.locale, "Select all"), Action::SelectComposerAll),
-                                        (true, crate::i18n::gettext(app.locale, "Paste"), Action::PasteComposer),
-                                    ] {
-                                        let button = ui.add_enabled(enabled, egui::Button::new(label));
-                                        if enabled && first_item.is_none() {
-                                            first_item = Some(button.id);
+                                        let mut output =
+                                            egui::TextEdit::multiline(&mut app.composer)
+                                                .id(id)
+                                                .frame(Frame::NONE.inner_margin(margin))
+                                                .hint_text(
+                                                    egui::RichText::new(hint_str)
+                                                        .color(palette.dim)
+                                                        .font(theme::regular(BODY_SIZE)),
+                                                )
+                                                .font(theme::regular(BODY_SIZE))
+                                                .text_color(palette.text)
+                                                .desired_rows(1)
+                                                .desired_width(f32::INFINITY)
+                                                .align(egui::Align2([
+                                                    if composer_rtl {
+                                                        Align::RIGHT
+                                                    } else {
+                                                        Align::LEFT
+                                                    },
+                                                    egui::Align::TOP,
+                                                ]))
+                                                .return_key(if enter_sends {
+                                                    Some(KeyboardShortcut::new(
+                                                        Modifiers::SHIFT,
+                                                        Key::Enter,
+                                                    ))
+                                                } else {
+                                                    Some(KeyboardShortcut::new(
+                                                        Modifiers::NONE,
+                                                        Key::Enter,
+                                                    ))
+                                                })
+                                                .layouter(&mut layouter)
+                                                .show(ui);
+                                        // egui scrolls a moved caret's line box into view,
+                                        // which leaves out the margin the line's marks and
+                                        // descenders draw into. Scroll to the line with its
+                                        // margin instead, as egui would: on an edit or a
+                                        // caret move.
+                                        let ends = |range: egui::text::CCursorRange| {
+                                            (range.primary.index, range.secondary.index)
+                                        };
+                                        if output.response.response.has_focus()
+                                            && let Some(range) = output.cursor_range
+                                            && (output.response.response.changed()
+                                                || caret_before.is_some_and(|before| {
+                                                    ends(before) != ends(range)
+                                                }))
+                                        {
+                                            let caret = output
+                                                .galley
+                                                .pos_from_cursor(range.primary)
+                                                .translate(output.galley_pos.to_vec2());
+                                            ui.scroll_to_rect(
+                                                Rect::from_min_max(
+                                                    egui::pos2(
+                                                        caret.left(),
+                                                        caret.top() - f32::from(margin.top),
+                                                    ),
+                                                    egui::pos2(
+                                                        caret.right(),
+                                                        caret.bottom() + f32::from(margin.bottom),
+                                                    ),
+                                                ),
+                                                None,
+                                            );
                                         }
-                                        if button.clicked() {
-                                            app.actions.push(action);
-                                            ui.close();
+                                        // egui moves the caret on any pointer press, including a
+                                        // secondary click. A modal menu also disables the field.
+                                        // Keep the selection the menu acts on until it closes.
+                                        if (egui::Popup::is_id_open(ui.ctx(), id.with("popup"))
+                                            || (ui.input(|input| {
+                                                input
+                                                    .pointer
+                                                    .button_pressed(egui::PointerButton::Secondary)
+                                            }) && output.response.response.contains_pointer()))
+                                            && let Some(range) = selection_before
+                                        {
+                                            output.state.cursor.set_char_range(Some(range));
+                                            output.cursor_range = Some(range);
+                                            egui::TextEdit::store_state(
+                                                ui.ctx(),
+                                                id,
+                                                output.state.clone(),
+                                            );
                                         }
-                                    }
-                                    ui.separator();
-                                    ui.add_enabled_ui(selected, |ui| {
-                                        for (format, label) in [
-                                            (ComposerFormat::Bold, crate::i18n::gettext(app.locale, "Bold")),
-                                            (ComposerFormat::Italic, crate::i18n::gettext(app.locale, "Italic")),
-                                            (ComposerFormat::Strikethrough, crate::i18n::gettext(app.locale, "Strikethrough")),
-                                            (ComposerFormat::Monospace, crate::i18n::gettext(app.locale, "Monospace")),
-                                        ] {
-                                            let button = ui.button(label);
-                                            if first_item.is_none() && ui.is_visible() {
-                                                first_item = Some(button.id);
+                                        for (start, length, cluster) in &clusters {
+                                            let Some(bounds) = crate::bidi::char_bounds(
+                                                &output.galley,
+                                                *start,
+                                                start + length,
+                                            ) else {
+                                                continue;
+                                            };
+                                            // Skip emoji clusters split across rows.
+                                            if bounds.height() > line_height * 1.5 {
+                                                continue;
                                             }
-                                            if button.clicked() {
-                                                if let Some(range) = &range {
-                                                    app.actions.push(Action::FormatComposer { format, start: range.start.0, end: range.end.0 });
+                                            let rect =
+                                                bounds.translate(output.galley_pos.to_vec2());
+                                            crate::emoji::paint_cluster(ui, cluster, rect);
+                                        }
+                                        // The row was sized from last frame's text. When a
+                                        // keystroke wraps or unwraps a line, lay the frame
+                                        // out again instead of showing the field a frame
+                                        // late, which made it jump while typing.
+                                        // egui sizes the box before applying the keystroke,
+                                        // and text typed into an empty field reaches its
+                                        // galley a frame later still, so measure the
+                                        // edited draft itself.
+                                        let painted = Rect::from_min_size(
+                                            output.galley_pos,
+                                            output.galley.size(),
+                                        );
+                                        let measured = crate::bidi::layout_editor(
+                                            ui,
+                                            &app.composer,
+                                            &format,
+                                            wrap,
+                                            true,
+                                        )
+                                        .0
+                                        .size()
+                                        .y
+                                        .clamp(min_text_height, min_text_height * 6.0);
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(composer_text_id(), painted);
+                                        });
+                                        if (measured - text_height).abs() > 0.5 {
+                                            ui.ctx().request_discard("composer height changed");
+                                        }
+                                        let response = output
+                                            .response
+                                            .response
+                                            .clone()
+                                            .tab_stop(Stop::Composer);
+                                        let label = crate::i18n::gettext(app.locale, "Message");
+                                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                                            node.set_label(label.as_ref())
+                                        });
+                                        let keyboard_menu = response.has_focus()
+                                            && ui.input_mut(|input| {
+                                                super::keys::take_exact(
+                                                    input,
+                                                    Modifiers::SHIFT,
+                                                    Key::F10,
+                                                )
+                                            });
+                                        let menu_id = egui::Popup::default_response_id(&response);
+                                        // The first popup pass only measures its items.
+                                        let focus_pending_id = menu_id.with("focus-pending");
+                                        if keyboard_menu {
+                                            egui::Popup::open_id(ui.ctx(), menu_id);
+                                            ui.ctx().data_mut(|data| {
+                                                data.insert_temp(focus_pending_id, true)
+                                            });
+                                        }
+                                        let mut menu = egui::Popup::context_menu(&response);
+                                        // Keyboard opening has no saved pointer position.
+                                        if !response.secondary_clicked()
+                                            && egui::Popup::position_of_id(ui.ctx(), menu_id)
+                                                .is_none()
+                                        {
+                                            menu = menu.at_position(response.rect.left_bottom());
+                                        }
+                                        let mut first_item = None;
+                                        let shown_menu = menu.show(|ui| {
+                                            use crate::model::ComposerFormat;
+                                            let range = output
+                                                .state
+                                                .cursor
+                                                .char_range()
+                                                .map(|range| range.as_sorted_char_range());
+                                            let selected = range
+                                                .as_ref()
+                                                .is_some_and(|range| !range.is_empty());
+                                            let (start, end) =
+                                                range.as_ref().map_or((0, 0), |range| {
+                                                    (range.start.0, range.end.0)
+                                                });
+                                            for (enabled, label, action) in [
+                                                (
+                                                    selected,
+                                                    crate::i18n::gettext(app.locale, "Cut"),
+                                                    Action::CutComposer { start, end },
+                                                ),
+                                                (
+                                                    selected,
+                                                    crate::i18n::gettext(app.locale, "Copy"),
+                                                    Action::CopyComposer { start, end },
+                                                ),
+                                                (
+                                                    true,
+                                                    crate::i18n::gettext(app.locale, "Select all"),
+                                                    Action::SelectComposerAll,
+                                                ),
+                                                (
+                                                    true,
+                                                    crate::i18n::gettext(app.locale, "Paste"),
+                                                    Action::PasteComposer,
+                                                ),
+                                            ] {
+                                                let button = ui
+                                                    .add_enabled(enabled, egui::Button::new(label));
+                                                if enabled && first_item.is_none() {
+                                                    first_item = Some(button.id);
                                                 }
-                                                ui.close();
+                                                if button.clicked() {
+                                                    app.actions.push(action);
+                                                    ui.close();
+                                                }
+                                            }
+                                            ui.separator();
+                                            ui.add_enabled_ui(selected, |ui| {
+                                                for (format, label) in [
+                                                    (
+                                                        ComposerFormat::Bold,
+                                                        crate::i18n::gettext(app.locale, "Bold"),
+                                                    ),
+                                                    (
+                                                        ComposerFormat::Italic,
+                                                        crate::i18n::gettext(app.locale, "Italic"),
+                                                    ),
+                                                    (
+                                                        ComposerFormat::Strikethrough,
+                                                        crate::i18n::gettext(
+                                                            app.locale,
+                                                            "Strikethrough",
+                                                        ),
+                                                    ),
+                                                    (
+                                                        ComposerFormat::Monospace,
+                                                        crate::i18n::gettext(
+                                                            app.locale,
+                                                            "Monospace",
+                                                        ),
+                                                    ),
+                                                ] {
+                                                    let button = ui.button(label);
+                                                    if first_item.is_none() && ui.is_visible() {
+                                                        first_item = Some(button.id);
+                                                    }
+                                                    if button.clicked() {
+                                                        if let Some(range) = &range {
+                                                            app.actions.push(
+                                                                Action::FormatComposer {
+                                                                    format,
+                                                                    start: range.start.0,
+                                                                    end: range.end.0,
+                                                                },
+                                                            );
+                                                        }
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        let focus_pending = ui
+                                            .ctx()
+                                            .data(|data| data.get_temp::<bool>(focus_pending_id));
+                                        if let Some(menu) = shown_menu {
+                                            if focus_pending.is_some() {
+                                                ui.memory_mut(|memory| {
+                                                    memory.set_modal_layer(menu.response.layer_id)
+                                                });
+                                            }
+                                            if focus_pending == Some(true)
+                                                && let Some(first) = first_item
+                                            {
+                                                ui.memory_mut(|memory| memory.request_focus(first));
+                                                ui.ctx().data_mut(|data| {
+                                                    data.insert_temp(focus_pending_id, false)
+                                                });
                                             }
                                         }
-                                    });
-                                });
-                                let focus_pending = ui.ctx().data(|data| data.get_temp::<bool>(focus_pending_id));
-                                if let Some(menu) = shown_menu {
-                                    if focus_pending.is_some() {
-                                        ui.memory_mut(|memory| memory.set_modal_layer(menu.response.layer_id));
-                                    }
-                                    if focus_pending == Some(true) && let Some(first) = first_item {
-                                        ui.memory_mut(|memory| memory.request_focus(first));
-                                        ui.ctx().data_mut(|data| data.insert_temp(focus_pending_id, false));
-                                    }
-                                }
-                                if !egui::Popup::is_id_open(ui.ctx(), menu_id) && focus_pending.is_some() {
-                                    ui.ctx().data_mut(|data| data.remove::<bool>(focus_pending_id));
-                                    if !ui.input(|input| input.pointer.any_pressed() || input.pointer.any_click()) {
-                                        response.request_focus();
-                                    }
-                                }
-                                if response.changed() {
-                                    app.actions.push(Action::Composing {
-                                        chat: chat.id.clone(),
-                                        composing: true,
-                                    });
-                                    let cursor = output
-                                        .cursor_range
-                                        .map(|range| range.primary.index.0)
-                                        .unwrap_or_else(|| app.composer.chars().count());
-                                    if typed_colon
-                                        && let Some(at) = standalone_trigger(
-                                            &app.composer,
-                                            cursor,
-                                            ':',
-                                        )
-                                    {
-                                        app.picker = None;
-                                        app.emoji_start = Some(at);
-                                        app.emoji_selected = 0;
-                                        app.mention_start = None;
-                                    } else if typed_at
-                                        && chat.is_group()
-                                        && !chat.participants.is_empty()
-                                        && let Some(at) = standalone_trigger(
-                                            &app.composer,
-                                            cursor,
-                                            '@',
-                                        )
-                                    {
-                                        app.emoji_start = None;
-                                        app.mention_start = Some(at);
-                                        app.mention_selected = 0;
-                                    } else if app.emoji_start.is_some() {
-                                        app.emoji_selected = 0;
-                                    }
-                                }
-                                let cursor = output
-                                    .cursor_range
-                                    .map(|range| range.primary.index.0)
-                                    .unwrap_or_else(|| app.composer.chars().count());
-                                if app.emoji_start.is_some()
-                                    && active_emoji(&app.composer, app.emoji_start, cursor).is_none()
-                                {
-                                    app.emoji_start = None;
-                                }
-                                    if app.mention_start.is_some()
-                                        && active_mention(&app.composer, app.mention_start, cursor)
+                                        if !egui::Popup::is_id_open(ui.ctx(), menu_id)
+                                            && focus_pending.is_some()
+                                        {
+                                            ui.ctx().data_mut(|data| {
+                                                data.remove::<bool>(focus_pending_id)
+                                            });
+                                            if !ui.input(|input| {
+                                                input.pointer.any_pressed()
+                                                    || input.pointer.any_click()
+                                            }) {
+                                                response.request_focus();
+                                            }
+                                        }
+                                        if response.changed() {
+                                            app.actions.push(Action::Composing {
+                                                chat: chat.id.clone(),
+                                                composing: true,
+                                            });
+                                            let cursor = output
+                                                .cursor_range
+                                                .map(|range| range.primary.index.0)
+                                                .unwrap_or_else(|| app.composer.chars().count());
+                                            if typed_colon
+                                                && let Some(at) =
+                                                    standalone_trigger(&app.composer, cursor, ':')
+                                            {
+                                                app.picker = None;
+                                                app.emoji_start = Some(at);
+                                                app.emoji_selected = 0;
+                                                app.mention_start = None;
+                                            } else if typed_at
+                                                && chat.is_group()
+                                                && !chat.participants.is_empty()
+                                                && let Some(at) =
+                                                    standalone_trigger(&app.composer, cursor, '@')
+                                            {
+                                                app.emoji_start = None;
+                                                app.mention_start = Some(at);
+                                                app.mention_selected = 0;
+                                            } else if app.emoji_start.is_some() {
+                                                app.emoji_selected = 0;
+                                            }
+                                        }
+                                        let cursor = output
+                                            .cursor_range
+                                            .map(|range| range.primary.index.0)
+                                            .unwrap_or_else(|| app.composer.chars().count());
+                                        if app.emoji_start.is_some()
+                                            && active_emoji(&app.composer, app.emoji_start, cursor)
+                                                .is_none()
+                                        {
+                                            app.emoji_start = None;
+                                        }
+                                        if app.mention_start.is_some()
+                                            && active_mention(
+                                                &app.composer,
+                                                app.mention_start,
+                                                cursor,
+                                            )
                                             .is_none()
-                                    {
-                                        app.mention_start = None;
+                                        {
+                                            app.mention_start = None;
+                                        }
+                                        // The composer waits for the image preview to
+                                        // close before taking focus back.
+                                        if app.focus_composer
+                                            && app.image_preview.is_none()
+                                            && app.sticker_view.is_none()
+                                        {
+                                            app.focus_composer = false;
+                                            response.request_focus();
+                                        }
                                     }
-                                    // The composer waits for the image preview to
-                                    // close before taking focus back.
-                                    if app.focus_composer
-                                        && app.image_preview.is_none()
-                                        && app.sticker_view.is_none()
-                                    {
-                                        app.focus_composer = false;
-                                        response.request_focus();
-                                    }
-                                }
-                            });
-                        ui.add_space(bottom - f32::from(margin.bottom));
+                                });
+                            ui.add_space(bottom - f32::from(margin.bottom));
                         });
                     });
                 if view_once
@@ -2361,7 +2627,8 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         .tab_stop(Stop::ViewOnce)
                         .clicked()
                 {
-                    app.actions.push(Action::SetPendingViewOnce(!app.pending_view_once));
+                    app.actions
+                        .push(Action::SetPendingViewOnce(!app.pending_view_once));
                 }
                 let ready = !app.composer.trim().is_empty()
                     || !app.pending.is_empty()
@@ -2372,137 +2639,135 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     (palette.surface, palette.surface_hover, palette.dim)
                 };
                 if review_send.is_none() {
-                last_line(ui, line, |ui| if !ready && app.editing.is_none() {
-                    // An empty composer changes the send button to record.
-                    if theme::circle_button(
-                        ui,
-                        Icon::Mic,
-                        button_width,
-                        fill,
-                        hover,
-                        palette.secondary,
-                        crate::i18n::gettext(app.locale, "Record a voice message").as_ref(),
-                    )
-                    .tab_stop(Stop::Send)
-                    .clicked()
-                    {
-                        app.actions.push(Action::StartRecording);
-                    }
-                } else {
-                    let icon_kind = if app.editing.is_some() {
-                        Icon::Check
-                    } else {
-                        Icon::Send
-                    };
-                    if theme::circle_button(
-                        ui,
-                        icon_kind,
-                        button_width,
-                        fill,
-                        hover,
-                        icon,
-                        crate::i18n::gettext(app.locale, "Send").as_ref(),
-                    )
-                        .tab_stop(Stop::Send)
-                        .clicked()
-                    {
-                        send_click = true;
-                    }
-                });
-                }
-            },
-                    );
-                });
-            theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(composer_pill_id(), pill.response.rect));
-            paint_voice_anim(app, ui, &chat.id, pill.response.rect);
-            if (send_key || send_click)
-                && (!app.composer.trim().is_empty() || !app.pending.is_empty())
-            {
-                let text = std::mem::take(&mut app.composer);
-                if app.pending.is_empty() {
-                    app.actions.push(Action::SendText {
-                        chat: chat.id.clone(),
-                        text,
-                        quoting: app.reply_to.clone(),
-                    });
-                } else {
-                    app.actions.push(Action::SendPending {
-                        account: app.account().id.clone(),
-                        mentions: app.composer_mentions(),
-                        chat: chat.id.clone(),
-                        caption: text,
-                    });
-                }
-                app.focus_composer = true;
-            } else if (send_key || send_click) && unsent_voice.is_some() && app.editing.is_none() {
-                // An empty composer with a refused voice message: Send tries
-                // that message again.
-                app.actions.push(Action::SendRecording);
-                app.focus_composer = true;
-            }
-            // The shortcut hints name keys a phone does not have.
-            if app.settings.show_shortcut_hints
-                && review_send.is_none()
-                && !cfg!(target_os = "android")
-            {
-                let hint_text = if enter_sends {
-                    crate::i18n::gettext(app.locale, "Enter sends · Shift+Enter for a new line · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture")
-                } else {
-                    crate::i18n::gettext(app.locale, "Ctrl+Enter sends · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture")
-                };
-                let hint = super::keys::label(hint_text.as_ref());
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    if theme::icon_button(
-                        ui,
-                        Icon::X,
-                        13.0,
-                        palette.dim,
-                        palette.secondary,
-                        crate::i18n::gettext(app.locale, "Hide shortcut hints (bring them back from Keyboard shortcuts)").as_ref(),
-                    )
-                    .clicked()
-                    {
-                        app.actions.push(Action::SetShortcutHints(false));
-                    }
-                    theme::text(ui, &hint, theme::regular(11.0), palette.dim);
-                    // Open the shortcut list without consuming typed `?`.
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::icon_button(
-                            ui,
-                            Icon::Keyboard,
-                            13.0,
-                            palette.dim,
-                            palette.secondary,
-                            &crate::i18n::gettext(app.locale, "All shortcuts ({})")
-                                .replace("{}", &super::keys::label("Ctrl+/")),
-                        )
-                        .clicked()
-                        {
-                            app.actions.push(Action::ShowDialog(Dialog::Shortcuts));
+                    last_line(ui, line, |ui| {
+                        if !ready && app.editing.is_none() {
+                            // An empty composer changes the send button to record.
+                            if theme::circle_button(
+                                ui,
+                                Icon::Mic,
+                                button_width,
+                                fill,
+                                hover,
+                                palette.secondary,
+                                crate::i18n::gettext(app.locale, "Record a voice message").as_ref(),
+                            )
+                            .tab_stop(Stop::Send)
+                            .clicked()
+                            {
+                                app.actions.push(Action::StartRecording);
+                            }
+                        } else {
+                            let icon_kind = if app.editing.is_some() {
+                                Icon::Check
+                            } else {
+                                Icon::Send
+                            };
+                            if theme::circle_button(
+                                ui,
+                                icon_kind,
+                                button_width,
+                                fill,
+                                hover,
+                                icon,
+                                crate::i18n::gettext(app.locale, "Send").as_ref(),
+                            )
+                            .tab_stop(Stop::Send)
+                            .clicked()
+                            {
+                                send_click = true;
+                            }
                         }
                     });
-                });
-            }
-        });
-    // A bottom panel is placed from last frame's height. When the composer
-    // grows or shrinks, lay the frame out again so it never shows the field
-    // hanging below the window or a gap above it for a frame.
-    let height = shown.response.rect.height();
-    let height_id = egui::Id::unique("composer-panel-height");
-    let previous = ui.ctx().data_mut(|data| {
-        let previous = data.get_temp::<f32>(height_id);
-        data.insert_temp(height_id, height);
-        previous
-    });
-    if previous.is_some_and(|previous| (previous - height).abs() > 0.5) {
-        ui.ctx().request_discard("composer height changed");
+                }
+            },
+        );
+    };
+    let pill = if glass_pill {
+        composer_pill(&palette).show(ui, render_pill)
+    } else {
+        widgets::raised(ui, &palette, composer_pill(&palette), render_pill)
+    };
+    if let Some(slot) = pill_slot {
+        paint_liquid_composer_backdrop(ui, &palette, slot, pill.response.rect);
     }
-    // Toasts sit above the composer so they never cover its buttons.
+    theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
     ui.ctx()
-        .data_mut(|data| data.insert_temp(super::composer_rect_id(), shown.response.rect));
+        .data_mut(|data| data.insert_temp(composer_pill_id(), pill.response.rect));
+    paint_voice_anim(app, ui, &chat.id, pill.response.rect);
+    if (send_key || send_click) && (!app.composer.trim().is_empty() || !app.pending.is_empty()) {
+        let text = std::mem::take(&mut app.composer);
+        if app.pending.is_empty() {
+            app.actions.push(Action::SendText {
+                chat: chat.id.clone(),
+                text,
+                quoting: app.reply_to.clone(),
+            });
+        } else {
+            app.actions.push(Action::SendPending {
+                account: app.account().id.clone(),
+                mentions: app.composer_mentions(),
+                chat: chat.id.clone(),
+                caption: text,
+            });
+        }
+        app.focus_composer = true;
+    } else if (send_key || send_click) && unsent_voice.is_some() && app.editing.is_none() {
+        // An empty composer with a refused voice message: Send tries
+        // that message again.
+        app.actions.push(Action::SendRecording);
+        app.focus_composer = true;
+    }
+    // The shortcut hints name keys a phone does not have.
+    if app.settings.show_shortcut_hints && review_send.is_none() && !cfg!(target_os = "android") {
+        let hint_text = if enter_sends {
+            crate::i18n::gettext(
+                app.locale,
+                "Enter sends · Shift+Enter for a new line · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture",
+            )
+        } else {
+            crate::i18n::gettext(
+                app.locale,
+                "Ctrl+Enter sends · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture",
+            )
+        };
+        let hint = super::keys::label(hint_text.as_ref());
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if theme::icon_button(
+                ui,
+                Icon::X,
+                13.0,
+                palette.dim,
+                palette.secondary,
+                crate::i18n::gettext(
+                    app.locale,
+                    "Hide shortcut hints (bring them back from Keyboard shortcuts)",
+                )
+                .as_ref(),
+            )
+            .clicked()
+            {
+                app.actions.push(Action::SetShortcutHints(false));
+            }
+            theme::text(ui, &hint, theme::regular(11.0), palette.dim);
+            // Open the shortcut list without consuming typed `?`.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::icon_button(
+                    ui,
+                    Icon::Keyboard,
+                    13.0,
+                    palette.dim,
+                    palette.secondary,
+                    &crate::i18n::gettext(app.locale, "All shortcuts ({})")
+                        .replace("{}", &super::keys::label("Ctrl+/")),
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::ShowDialog(Dialog::Shortcuts));
+                }
+            });
+        });
+    }
 }
 
 /// Corner radius of the composer's rounded field.
@@ -2573,23 +2838,9 @@ fn last_line<R>(ui: &mut egui::Ui, line: f32, add: impl FnOnce(&mut egui::Ui) ->
 
 /// The rounded field that holds the composer's controls, or the recorder.
 fn composer_pill(palette: &Palette) -> Frame {
-    // Glass over a vibrant conversation, as the header's.
-    let (fill, edge) = if palette.glass {
-        (
-            if palette.dark {
-                palette.panel.gamma_multiply(0.56)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 155)
-            },
-            Stroke::new(
-                1.2,
-                if palette.dark {
-                    Color32::from_white_alpha(78)
-                } else {
-                    Color32::from_white_alpha(220)
-                },
-            ),
-        )
+    // Transparent frame when floating liquid glass paints the backdrop behind it.
+    let (fill, edge) = if floating_glass_composer(palette) {
+        (Color32::TRANSPARENT, Stroke::NONE)
     } else if palette.vibrant() {
         (palette.glass(), palette.glass_edge())
     } else {
@@ -5033,6 +5284,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         });
                     }
                     ui.add_space(4.0);
+                    if floating_glass_composer(&palette) {
+                        let pad = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<f32>(egui::Id::unique("composer-panel-height")))
+                            .unwrap_or(68.0);
+                        ui.add_space(pad);
+                    }
                     // An explicit jump (Ctrl+End, or the return-to-bottom
                     // button) wins over a message bubble's retained keyboard
                     // focus; other triggers still defer to it, so an

@@ -215,6 +215,9 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                 }
                 community_rows(app, ui, community, &needle, &mut stop_index);
             }
+            if cfg!(target_os = "android") {
+                ui.add_space(super::rail::BOTTOM_FLOATING_RESERVE);
+            }
         });
 }
 

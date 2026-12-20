@@ -18,8 +18,15 @@ use super::widgets;
 
 /// Width of the rail, on every platform.
 pub const WIDTH: f32 = 52.0;
-/// Height of the bottom navigation bar used on Android.
-pub const BOTTOM_HEIGHT: f32 = 64.0;
+/// Height of the floating bottom navigation capsule on Android.
+pub const BOTTOM_HEIGHT: f32 = 60.0;
+/// Horizontal inset from the screen edges for the floating bottom capsule.
+pub const BOTTOM_MARGIN_X: f32 = 14.0;
+/// Vertical gap above the bottom safe area for the floating bottom capsule.
+pub const BOTTOM_MARGIN_Y: f32 = 10.0;
+/// Bottom padding reserved inside scrolling lists so the last row clears the
+/// floating navigation capsule while still scrolling underneath it.
+pub const BOTTOM_FLOATING_RESERVE: f32 = BOTTOM_HEIGHT + BOTTOM_MARGIN_Y + 14.0;
 /// Pill behind the active icon in the bottom navigation bar.
 const BOTTOM_PILL: Vec2 = vec2(48.0, 28.0);
 /// Height of the cell that holds the button bringing the chat list back.
@@ -360,61 +367,74 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     }
 }
 
-/// The navigation bar along the bottom of the screen on Android:
-/// Chats, Groups, combined Updates/Communities, Calls, and our own avatar
-/// (account switcher) at the right corner. Secondary folders and Settings
-/// live in the header's top-right More menu.
+/// Floating transparent liquid-glass navigation capsule drawn at the bottom
+/// of the main screen on Android over the scrolling list. Five equal-width
+/// slots: Chats, Groups, Updates (with Communities), Calls, and Profile.
 pub fn show_bottom(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let bar_fill = if palette.glass {
-        egui::Color32::TRANSPARENT
-    } else {
-        palette.rail()
-    };
-    let panel = egui::Panel::bottom("chat-bottom-bar")
-        .resizable(false)
-        .exact_size(BOTTOM_HEIGHT)
-        .show_separator_line(false)
-        .frame(Frame::new().fill(bar_fill).inner_margin(Margin::ZERO));
-    let response = panel.show(ui, |ui| {
-        let full = ui.max_rect();
-        if palette.glass {
+    let content = ui.max_rect();
+    let max_w = (content.width() - BOTTOM_MARGIN_X * 2.0).max(220.0);
+    let pill_rect = Rect::from_min_size(
+        egui::pos2(
+            content.center().x - max_w * 0.5,
+            content.bottom() - BOTTOM_MARGIN_Y - BOTTOM_HEIGHT,
+        ),
+        vec2(max_w, BOTTOM_HEIGHT),
+    );
+    let radius = BOTTOM_HEIGHT * 0.5;
+    let corners = egui::CornerRadius::from(radius);
+    let area = egui::Area::new(egui::Id::unique("floating-bottom-nav"))
+        .order(egui::Order::Middle)
+        .constrain(false)
+        .fixed_pos(pill_rect.min)
+        .show(ui.ctx(), |ui| {
+            ui.set_min_size(pill_rect.size());
+            ui.set_max_size(pill_rect.size());
+            let full = ui.max_rect();
+            // Soft floating shadow beneath the capsule.
+            let shadow = palette.float_shadow().as_shape(full, corners);
+            ui.painter().add(shadow);
+            // Real GPU liquid-glass blur & refraction over scrolling rows below.
             let tint = if palette.dark {
-                palette.panel.gamma_multiply(0.55)
+                egui::Color32::from_rgba_unmultiplied(18, 24, 32, 90)
             } else {
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 145)
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 118)
             };
             ui.painter()
-                .add(super::glass::liquid_shape(full, 0.0, tint, palette.dark));
-        }
-        // Hairline separating the bar from the scrolling list above it.
-        ui.painter().rect_filled(
-            Rect::from_min_size(full.min, vec2(full.width(), 1.0)),
-            0.0,
-            if palette.glass && palette.dark {
-                egui::Color32::from_white_alpha(30)
-            } else {
-                palette.outline
-            },
-        );
-        let tabs = [
-            BottomTab::Chats,
-            BottomTab::Groups,
-            BottomTab::Updates,
-            BottomTab::Calls,
-        ];
-        // Five equal-width slots so Profile aligns with the other four tabs
-        // with uniform spacing and a matching label underneath.
-        let slot_width = full.width() / 5.0;
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for tab in tabs {
-                bottom_tab_button(app, ui, &palette, tab, slot_width);
-            }
-            bottom_profile_button(app, ui, &palette, slot_width);
+                .add(super::glass::liquid_shape(full, radius, tint, palette.dark));
+            // Light translucent wash so icons remain readable over bright rows.
+            ui.painter()
+                .rect_filled(full, corners, tint.gamma_multiply(0.32));
+            // Crisp specular rim edge.
+            ui.painter().rect_stroke(
+                full,
+                corners,
+                egui::Stroke::new(
+                    1.1,
+                    if palette.dark {
+                        egui::Color32::from_white_alpha(78)
+                    } else {
+                        egui::Color32::from_white_alpha(215)
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            let tabs = [
+                BottomTab::Chats,
+                BottomTab::Groups,
+                BottomTab::Updates,
+                BottomTab::Calls,
+            ];
+            let slot_width = full.width() / 5.0;
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for tab in tabs {
+                    bottom_tab_button(app, ui, &palette, tab, slot_width);
+                }
+                bottom_profile_button(app, ui, &palette, slot_width);
+            });
         });
-    });
-    let rect = response.response.rect;
+    let rect = area.response.rect;
     ui.ctx().data_mut(|data| data.insert_temp(rect_id(), rect));
 }
 
@@ -1034,14 +1054,18 @@ mod tests {
         let rect = ctx
             .data(|data| data.get_temp::<Rect>(rect_id()))
             .expect("the bottom bar records its rect");
-        assert!((rect.width() - 360.0).abs() < 1.0, "full width: {rect:?}");
+        let expected_w = 360.0 - BOTTOM_MARGIN_X * 2.0;
+        assert!(
+            (rect.width() - expected_w).abs() < 1.0,
+            "floating inset width {expected_w}: {rect:?}"
+        );
         assert!(
             (rect.height() - BOTTOM_HEIGHT).abs() < 1.0,
             "expected height {BOTTOM_HEIGHT}: {rect:?}"
         );
         assert!(
-            (rect.bottom() - 780.0).abs() < 1.0,
-            "pinned to the bottom edge: {rect:?}"
+            (rect.bottom() - (780.0 - BOTTOM_MARGIN_Y)).abs() < 1.0,
+            "floating above bottom edge: {rect:?}"
         );
     }
 

@@ -267,7 +267,11 @@ fn history(app: &mut App, ui: &mut egui::Ui) {
             for row in &rows {
                 history_row(app, ui, row, &mut actions);
             }
-            ui.add_space(12.0);
+            ui.add_space(if cfg!(target_os = "android") {
+                super::rail::BOTTOM_FLOATING_RESERVE
+            } else {
+                12.0
+            });
         });
     app.actions.extend(actions);
 }
@@ -628,7 +632,11 @@ fn new_call_list(app: &mut App, ui: &mut egui::Ui) {
                     person(app, ui, &contact.id, &mut actions);
                 });
             }
-            ui.add_space(12.0);
+            ui.add_space(if cfg!(target_os = "android") {
+                super::rail::BOTTOM_FLOATING_RESERVE
+            } else {
+                12.0
+            });
         });
     if !actions.is_empty() {
         actions.push(Action::ShowNewCall(false));
